@@ -116,7 +116,8 @@ def test_relic_powers_change_the_adrenaline():
     rotation.simulate(spender, 100_000.0, gap=0, casts=without)
     rotation.simulate(spender, 100_000.0, gap=0, casts=with_fury, relics=frozenset({"Fury of the Small"}))
     assert with_fury["Wild Magic@3"] / sum(with_fury.values()) > without["Wild Magic@3"] / sum(without.values())
-    assert len(rotation.relic_sets()) == 15  # every combination of the four that fits three slots
+    # Every combination of the four that fits three slots, each with and without the Ring of vigour's effect.
+    assert len(rotation.relic_sets()) == 30
 
 
 def test_a_players_relic_options_follow_unlocks_and_monolith_energy():
@@ -140,3 +141,6 @@ def test_a_players_relic_options_follow_unlocks_and_monolith_energy():
     assert combat.relic_options(player(30, "Persistent Rage", "Fury of the Small")) == (
         frozenset(), frozenset({"Fury of the Small"}), frozenset({"Persistent Rage"}))  # 150 energy: one at a time
     assert combat.relic_options(player(99, "Persistent Rage", relics=[])) == (frozenset(),)  # overrides: none in use
+    # The Ring of vigour's passive takes no slot and is always on for who has it.
+    assert combat.relic_options(player(30, "Persistent Rage", vigour=True)) == (
+        frozenset({rotation.VIGOUR}), frozenset({"Persistent Rage", rotation.VIGOUR}))

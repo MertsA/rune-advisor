@@ -149,7 +149,13 @@ def relic_options(player: PlayerState) -> tuple[frozenset, ...]:
     else:
         have = {n for n in rotation.RELICS if player.vars.get(f"ARCH_RELIC_{n.upper().replace(' ', '_')}_UNLOCKED")}
     energy = next((e for lvl, e in MONOLITH_ENERGY if player.level("Archaeology") >= lvl), 0)
-    out = tuple(r for r in rotation.relic_sets() if r <= have and sum(rotation.RELICS[n] for n in r) <= energy)
+    # The Ring of vigour's effect is on or off, no slot: an owned ring is assumed worn; the passive unlocked after
+    # Extinction has no known variable, so `vigour = true` under [players.X.boosts] says so.
+    from .. import drops
+
+    vigour = bool(profile.boosts(player).get("vigour")) or drops.owned(player, "Ring of vigour")
+    out = tuple(r for r in rotation.relic_sets() if (rotation.VIGOUR in r) == vigour and r - {rotation.VIGOUR} <= have
+                and sum(rotation.RELICS[n] for n in r - {rotation.VIGOUR}) <= energy)
     player.__dict__["_relic_options"] = (key, out or NO_RELICS)
     return out or NO_RELICS
 

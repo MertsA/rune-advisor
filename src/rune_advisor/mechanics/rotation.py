@@ -446,7 +446,8 @@ def relic_sets() -> list[frozenset]:
     from itertools import combinations
 
     names = sorted(RELICS)
-    return [frozenset(c) for n in range(min(MAX_RELICS, len(names)) + 1) for c in combinations(names, n)]
+    sets = [frozenset(c) for n in range(min(MAX_RELICS, len(names)) + 1) for c in combinations(names, n)]
+    return sets + [r | {VIGOUR} for r in sets]  # each with and without the Ring of vigour's effect (no relic slot)
 
 
 @lru_cache(maxsize=8192)
