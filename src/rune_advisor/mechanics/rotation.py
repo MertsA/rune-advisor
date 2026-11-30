@@ -43,6 +43,7 @@ hand than Revolution does.
 from __future__ import annotations
 
 import json
+import functools
 import math
 from functools import cache, lru_cache
 
@@ -106,6 +107,27 @@ def candidates(style: str, level: int, form: str = "2h", conduit: bool = True) -
     return tuple(abilities()[i] for i in candidate_ids(style, level, form, conduit))
 
 
+IMBUE_PER_HIT = 5.0
+# Hits that count for Shadow Imbued where the tooltip's hit count doesn't say (measured on a War's Retreat dummy,
+# 2026-11-30): Ricochet's two bounces come back to a lone target; Deadshot paid 30% for its 60% cost.
+IMBUE_HITS = {"Ricochet": 3, "Deadshot": 6}
+
+
+@functools.lru_cache(maxsize=None)
+def _plain(style: str) -> dict | None:
+    """The style's plain attack: what Revolution casts when nothing on the bar is usable (measured: a bar without
+    it still fired it, +9% each time)."""
+    return next((a for a in abilities() if a["name"].endswith("(ability)") and a["style"] == style
+                 and a["equipment"] == "any"), None)
+
+
+def _with_plain(bar: tuple[dict, ...]) -> tuple[dict, ...]:
+    if not bar or any(a["name"].endswith("(ability)") for a in bar):
+        return bar
+    plain = _plain(bar[0]["style"])
+    return bar + (plain,) if plain else bar
+
+
 def _key(a: dict) -> str:
     return f"{a['name']}@{a['level']}"  # the Spectral Scythe's three casts share a name
 
@@ -134,6 +156,8 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
     waiting = 0
     channel_end = gcd_end = 0
     limit = max_ticks if max_ticks is not None else max(60_000, int(toughness))
+    bar = _with_plain(bar)
+    drip_end = 0  # a channel under Shadow Imbued: 5% adrenaline with each later hit, one a tick
     while t < limit and not (kills and fight >= min_ticks):
         if waiting:
             waiting -= 1
@@ -143,6 +167,8 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
             continue
         if until.get("Meteor Strike", 0) > t:
             adr = min(full, adr + 4.5)
+        if drip_end > t and until.get("Imbue: Shadows", 0) > t:
+            adr = min(full, adr + IMBUE_PER_HIT)
         if t >= busy:
             for a in bar:
                 name = a["name"]
@@ -198,7 +224,11 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
                 if name == "Touch of Death" and until.get("Living Death", 0) > t:
                     gain += 6.0
                 if until.get("Imbue: Shadows", 0) > t and dmg:
-                    gain += 5.0 * a.get("hits", 1)
+                    if channel:  # the first hit lands with the cast, the rest one a tick while the buff lasts
+                        gain += IMBUE_PER_HIT
+                        drip_end = t + a.get("hits", 1)
+                    else:
+                        gain += IMBUE_PER_HIT * IMBUE_HITS.get(name, a.get("hits", 1))
                 adr = max(0.0, min(full, adr + gain))
                 berserk = until.get("Berserk", 0) > t
                 if name in BLOODLUST_SPENDERS and lust >= BLOODLUST_MAX:
@@ -248,6 +278,8 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
                     until[name] = t + 50
                 elif name == "Imbue: Shadows":
                     until[name] = t + 50
+                elif name == "Shadow Tendrils" and until.get("Imbue: Shadows", 0) > t:
+                    until["Imbue: Shadows"] += 6
                 elif name == "Berserk":
                     until[name] = t + BUFFS[name][2]
                     lust = min(2 * BLOODLUST_MAX, lust + 4)
