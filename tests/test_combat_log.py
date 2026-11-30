@@ -40,7 +40,7 @@ def _recording(bar: list[str], ticks: int = 600, start: int = 5000) -> dict:
         n += 1
         events.append({"kind": "watch", "n": n, "tick": start + t, "name": "MYSTERY_BAR", "old": round(before * 10),
                        "new": round(after * 10)})
-        if name in RAW:  # the plain attack has no cooldown var of its own in this fake
+        if name in RAW:  # the plain attack has no cooldown var of its own: only the global cooldown shows it
             n += 1
             events.append({"kind": "watch", "n": n, "tick": start + t, "name": f"COMBATV2_COOLDOWN_{RAW[name]}_START",
                            "old": 0, "new": 100_000 + t})
@@ -74,9 +74,11 @@ def test_casts_are_read_from_cooldown_starts_once_each(log):
     run = _recording(BAR)
     seen = log.casts(run["events"])
     names = [c["ability"] for c in seen]
-    assert names[0] in ("Rapid Fire", "Piercing Shot") and set(names) <= set(RAW)
+    assert names[0] in ("Rapid Fire", "Piercing Shot") and set(names) <= set(RAW) | {"Plain attack"}
+    # The plain attack is a global cooldown no ability's cooldown starts with, named from the run's bar.
+    assert "Plain attack" in names and "Ranged (ability)" in [c["ability"] for c in log.fight_casts(run)]
     # Each cast came through the watch and the var stream: counted once.
-    assert len(seen) == sum(1 for e in run["events"] if e["kind"] == "watch" and "_COOLDOWN_RANGED_" in e["name"])
+    assert len([c for c in seen if c["raw"] != "PLAIN"]) == sum(1 for e in run["events"] if e["kind"] == "watch" and "_COOLDOWN_RANGED_" in e["name"])
     assert log.ability_name("MAGIC_CHOKE") == "Asphyxiate" and log.ability_name("ATTACK_SEVER") == "Attack Sever (raw)"
 
 
@@ -91,8 +93,7 @@ def test_the_adrenaline_bar_is_found_among_the_changed_vars(log):
 def test_check_sets_the_recording_beside_the_simulator(log):
     run = _recording(BAR)
     same = log.check(run)
-    # The plain attack has no cooldown var in the fake: left out of the order, which then agrees.
-    assert "casts are in the same order" in same and "left out of the order: Ranged (ability)" in same
+    assert "casts are in the same order" in same and "Ranged (ability)" in same
     assert "Snap Shot" in same and "game" in same and "sim" in same
     # A bar whose spenders the game "really" held back: the check names the first cast that differs.
     held = _recording(["Death's Swiftness", "Piercing Shot", "Ranged (ability)"])
