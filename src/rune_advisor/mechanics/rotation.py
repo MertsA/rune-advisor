@@ -111,15 +111,18 @@ def _key(a: dict) -> str:
 
 
 def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, min_ticks: int = 1_500,
-             casts: dict | None = None, relics: frozenset = frozenset()) -> float:
+             casts: dict | None = None, relics: frozenset = frozenset(), max_ticks: int | None = None,
+             start_adrenaline: float | None = None, trace: list | None = None) -> float:
     """Ticks of fighting per kill for this bar order against targets of `toughness` percent, with these relic
-    powers active."""
+    powers active. `max_ticks` stops the fight there (a dummy that never dies: toughness = math.inf),
+    `start_adrenaline` replaces the usual start, and `trace` collects (tick, ability key, adrenaline before the
+    cast, after it) for comparing with a recorded fight (private/scripts/combat_log.py)."""
     t = busy = fight = kills = at_kill = 0
     rage = "Persistent Rage" in relics
     small = 1.0 if "Fury of the Small" in relics else 0.0
     conserve = 10.0 if "Conservation of Energy" in relics else 0.0
     full = 110.0 if "Heightened Senses" in relics else 100.0
-    adr = full if rage else 0.0
+    adr = (full if rage else 0.0) if start_adrenaline is None else float(start_adrenaline)
     hp = toughness
     cd: dict[str, int] = {}
     streams: list[list] = []  # [end tick, damage per tick, bound to the target, name]
@@ -130,7 +133,7 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
     roar = False
     waiting = 0
     channel_end = gcd_end = 0
-    limit = max(60_000, int(toughness))
+    limit = max_ticks if max_ticks is not None else max(60_000, int(toughness))
     while t < limit and not (kills and fight >= min_ticks):
         if waiting:
             waiting -= 1
@@ -189,6 +192,7 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
                     cool = a["cooldown"]
                 basic = a["type"] == "Basic"
                 gain = delta + (small if basic and delta > 0 else 0.0) + (conserve if a["type"] == "Ultimate" else 0.0)
+                adr_before = adr
                 if basic and until.get("Meteor Strike", 0) > t:
                     gain *= 1.5
                 if name == "Touch of Death" and until.get("Living Death", 0) > t:
@@ -282,6 +286,8 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
                 busy = t + max(GCD_TICKS, channel)
                 if casts is not None:
                     casts[key] = casts.get(key, 0) + 1
+                if trace is not None:
+                    trace.append((t, key, adr_before, adr))
                 break
         dealt = 0.0
         if streams:
