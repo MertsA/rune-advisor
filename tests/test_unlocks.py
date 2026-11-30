@@ -98,3 +98,33 @@ def test_track_values_an_unmodelled_unlock_at_the_users_unlock_value():
     assert inherent_hours(ctx, unlocks.BY_KEY["royal_trouble"]) == 0  # the kingdom model measures it
     p.members = False
     assert UnlocksTrack.candidates(ctx) == []
+
+
+def test_salve_amulet_counts_against_the_undead_only():
+    from rune_advisor.mechanics import combat
+
+    undead = {**combat.REFERENCE, "susceptible_to": ["undead slayer"]}
+    p = _player(bank={"Salve amulet (e)": 1, "Amulet of fury": 1}, Necromancy=90, Magic=90, Attack=90, Strength=90,
+                Ranged=90, Defence=90)
+    plain = combat.fitted_loadout(p, "melee", combat.REFERENCE)
+    fitted = combat.fitted_loadout(p, "melee", undead)
+    assert plain.slots["neck"].name == "Amulet of fury" and fitted.slots["neck"].name == "Salve amulet (e)"
+    assert combat.target_bonus(fitted, undead) == (1.2, 1.2) and combat.target_bonus(fitted, combat.REFERENCE) == (1.0, 1.0)
+    # 20% damage and 20% accuracy (while the hit chance is under 100%): up to 1.44x, less the fury's bonus given up.
+    gain = combat.fitted_dps(p, "melee", undead) / combat.fitted_dps(p, "melee", combat.REFERENCE)
+    assert 1.2 < gain <= 1.44
+    weaker = _player(bank={"Salve amulet": 1}, Attack=90, Strength=90)
+    gain = combat.fitted_dps(weaker, "melee", undead) / combat.fitted_dps(weaker, "melee", combat.REFERENCE)
+    assert 1.15 <= gain <= 1.15 ** 2 + 1e-6
+    # A what-if grant of the unlock is enough for the sim to use it.
+    granted = unlocks.grant(_player(Attack=90, Strength=90), unlocks.BY_KEY["salve"])
+    assert combat.fitted_loadout(granted, "melee", undead).slots["neck"].name == "Salve amulet"
+
+
+def test_monster_records_carry_susceptibilities_and_attacks():
+    from rune_advisor.mechanics import combat
+
+    hermod = combat.monster("Hermod, the Spirit of War")
+    assert "undead slayer" in hermod["susceptible_to"]
+    ghoul = combat.monster("Ghoul")
+    assert ghoul["melee_max_hit"] > 0 and ghoul["primary_attack_style"] == "melee" and "undead slayer" not in ghoul["susceptible_to"]

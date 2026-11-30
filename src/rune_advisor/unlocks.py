@@ -25,6 +25,9 @@ TOKENS = "Dungeoneering tokens"
 COINS = "Coins"
 # Skills whose supplies Managing Miscellania can bring in (kingdom.py: logs, fish, herbs, coal, flax, seeds).
 KINGDOM_SKILLS = ("Firemaking", "Fletching", "Construction", "Cooking", "Herblore", "Smithing", "Crafting", "Farming")
+# Skills trained by fighting: a combat unlock the sim models (the Salve amulet's bonus against the undead) is measured
+# on their plans.
+COMBAT_SKILLS = ("Attack", "Strength", "Defence", "Ranged", "Magic", "Necromancy", "Slayer")
 _GRIMOIRE = re.compile(r"^Underworld Grimoire (\d)$")
 
 
@@ -58,10 +61,13 @@ UNLOCKS: tuple[Unlock, ...] = (
            achievement="Lumbridge Set Tasks - Medium", items=("Explorer's ring 3", "Explorer's ring 4")),
     Unlock("salve", "Finish Haunted Mine for the Salve amulet",
            "Salve amulet: +15% damage and hit chance against undead", quests=("Haunted Mine",),
-           items=("Salve amulet", "Salve amulet (e)")),
+           items=("Salve amulet", "Salve amulet (e)"), affects=COMBAT_SKILLS, weight=0.5,
+           notes=("measured on training only: faster undead bosses (Hermod, Rasial) show in the gear and boss log tracks "
+                  "once it is owned",)),
     Unlock("salve_e", "Finish Lair of Tarn Razorlor for the Salve amulet (e)",
            "Salve amulet (e): +20% damage and hit chance against undead (Tarn's diary used on a Salve amulet)",
-           quests=("Lair of Tarn Razorlor (miniquest)",), items=("Salve amulet (e)",), after="salve", weight=0.5),
+           quests=("Lair of Tarn Razorlor (miniquest)",), items=("Salve amulet (e)",), after="salve",
+           affects=COMBAT_SKILLS, weight=0.5),
     Unlock("dragon_scimitar", "Buy a dragon scimitar after Monkey Madness",
            "Dragon scimitar's special attack (25% adrenaline): +25% hit chance with slash weapons for a minute; kept "
            "in the backpack as a switch", quests=("Monkey Madness",), levels={"Attack": 60}, buy=(100_000, COINS),

@@ -49,6 +49,10 @@ SMITHING = ["base_progress", "progress_mult", "strike", "heat_loss", "high_heat"
 MONSTER_FIELDS = ["life_points", "armour", "defence_level", "melee_affinity", "ranged_affinity", "magic_affinity",
                   "weakness_affinity", "weakness_by_class", "combat_experience", "slayer_experience", "slayer_level",
                   "attack_rate", "combat_level", "is_members_only", "slayer_category"]
+# What the monster does to the player (mechanics/sustain.py) and what it is susceptible to ("undead slayer": the
+# Salve amulet's targets; mechanics/combat.py). Kept only when set: most monsters have one attack style.
+MONSTER_ATTACK_FIELDS = ["melee_max_hit", "ranged_max_hit", "magic_max_hit", "special_max_hit", "melee_accuracy",
+                         "ranged_accuracy", "magic_accuracy", "primary_attack_style", "susceptible_to"]
 
 
 def outfits(client: CachedClient) -> list[dict]:
@@ -112,6 +116,7 @@ def monsters(client: CachedClient) -> dict[str, dict]:
             continue
         key = r.get("page_name_sub") or r["page_name"]
         out[key] = {"page": r["page_name"], **{f: d.get(f) for f in MONSTER_FIELDS if d.get(f) not in (None, "")}}
+        out[key].update({f: d[f] for f in MONSTER_ATTACK_FIELDS if d.get(f) not in (None, "", 0, [])})
     return out
 
 
@@ -159,5 +164,13 @@ def main(scratch: Path) -> None:
           f"{len(out['spells'])} spells, {len(out['monsters'])} monsters -> {OUT}", file=sys.stderr)
 
 
+def monsters_only() -> None:
+    """Refresh only the monsters table (`--monsters`): the modules' tables stay as they were built."""
+    out = json.loads(OUT.read_text())
+    out["monsters"] = monsters(CachedClient())
+    OUT.write_text(json.dumps(out, separators=(",", ":")))
+    print(f"{len(out['monsters'])} monsters -> {OUT}", file=sys.stderr)
+
+
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    monsters_only() if sys.argv[1] == "--monsters" else main(Path(sys.argv[1]))

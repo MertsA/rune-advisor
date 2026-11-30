@@ -13,6 +13,10 @@
   cooldown). AVG_ABILITY_MULT stands in for rotations, prayers, perks and auras: it's fitted to the money
   making guides' boss kill rates (scripts/calibrate_combat.py). Comparisons between loadouts and monsters,
   and guide-anchored spots (whose overhead absorbs it), don't depend on it.
+- Target bonuses: a monster's page lists what it is susceptible to ("undead slayer", "demon slayer"...); an item in
+  TARGET_BONUS adds its damage and accuracy against monsters with its tag (the Salve amulet: 15%, enchanted 20%, against
+  the undead). `fitted_loadout` wears such an item where it beats the slot's usual pick, so owning one shows up in
+  the kill rate of the monsters it works on and nowhere else.
 - Kill time = life points / DPS + an overhead per kill (respawns, finding the next target, looting),
   else DEFAULT_OVERHEAD_SECONDS. For spots a training guide names (method_rows), the guide's kill rate
   anchors it: slower than a typical setup's single-target kill means overhead, faster means several
@@ -84,6 +88,24 @@ def hit_chance(accuracy: float, monster: dict, style: str) -> float:
     return min(1.0, affinity(monster, style) / 100 * accuracy / max(1, rating))
 
 
+# Item -> (the susceptibility it needs on the target, extra damage, extra accuracy), from the items' wiki pages.
+TARGET_BONUS: dict[str, tuple[str, float, float]] = {
+    "Salve amulet": ("undead slayer", 0.15, 0.15),
+    "Salve amulet (e)": ("undead slayer", 0.20, 0.20),
+}
+
+
+def target_bonus(loadout, monster: dict | None) -> tuple[float, float]:
+    """(damage multiplier, accuracy multiplier) of the worn items' bonuses against this target."""
+    tags = (monster or {}).get("susceptible_to") or ()
+    damage = accuracy = 1.0
+    for item in loadout.slots.values():
+        if (b := TARGET_BONUS.get(item.name)) and b[0] in tags:
+            damage *= 1 + b[1]
+            accuracy *= 1 + b[2]
+    return damage, accuracy
+
+
 def loadout_stats(player: PlayerState, loadout) -> tuple[float, float]:
     """(ability damage, accuracy) of a gear.Loadout for the player."""
     style = loadout.style
@@ -101,7 +123,31 @@ def dps(ad: float, acc: float, level: int, monster: dict, style: str) -> float:
 
 def loadout_dps(player: PlayerState, loadout, monster: dict | None = None) -> float:
     ad, acc = loadout_stats(player, loadout)
-    return dps(ad, acc, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE, loadout.style)
+    damage, accuracy = target_bonus(loadout, monster)
+    return dps(ad * damage, acc * accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE, loadout.style)
+
+
+def fitted_loadout(player: PlayerState, style: str, monster: dict | None):
+    """The player's best loadout for a style against this target: the usual best one, with an owned item whose
+    bonus applies to the target (TARGET_BONUS) worn wherever that deals more damage."""
+    from ..gear import Loadout, best_loadout, owned_equipment
+
+    out = best_loadout(player, style)
+    tags = (monster or {}).get("susceptible_to") or ()
+    if not tags:
+        return out
+    for item in owned_equipment(player):
+        b = TARGET_BONUS.get(item.name)
+        if not b or b[0] not in tags or item.cls not in (style, "hybrid", "all", "none"):
+            continue
+        trial = Loadout(style, {**out.slots, item.slot: item})
+        if loadout_dps(player, trial, monster) > loadout_dps(player, out, monster):
+            out = trial
+    return out
+
+
+def fitted_dps(player: PlayerState, style: str, monster: dict | None) -> float:
+    return loadout_dps(player, fitted_loadout(player, style, monster), monster)
 
 
 def reference_dps(level: int, tier: int, monster: dict, style: str) -> float:
@@ -143,9 +189,9 @@ def monster(name: str) -> dict | None:
 
 def best_style(player: PlayerState, target: dict) -> tuple[str, float]:
     """(style, DPS) of the player's best owned loadout against a target."""
-    from ..gear import STYLES, best_loadout
+    from ..gear import STYLES
 
-    return max(((s, loadout_dps(player, best_loadout(player, s), target)) for s in STYLES), key=lambda t: t[1])
+    return max(((s, fitted_dps(player, s, target)) for s in STYLES), key=lambda t: t[1])
 
 
 def kills_per_hour(player: PlayerState, name: str, overhead: float = DEFAULT_OVERHEAD_SECONDS
@@ -216,9 +262,8 @@ def method_rows(player: PlayerState) -> list[dict]:
         if not m or not m.get("life_points"):
             continue
         overhead, aoe = anchor_from_guide(src, guide_kph, g_row["level_min"], style)
-        from ..gear import best_loadout
         # The guide's style when it names one (Ranged, Magic...), else the player's best against it.
-        d = loadout_dps(player, best_loadout(player, GUIDE_STYLE[skill]), m) if skill in GUIDE_STYLE \
+        d = fitted_dps(player, GUIDE_STYLE[skill], m) if skill in GUIDE_STYLE \
             and skill != "Melee" else best_style(player, m)[1]
         kph = anchored_kph(d, m["life_points"], overhead, aoe, guide_kph)
         if kph <= 0:

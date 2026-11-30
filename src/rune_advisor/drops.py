@@ -387,7 +387,7 @@ def boss_kills_per_hour(player: PlayerState, monster: str) -> BossRate | None:
     target = combat.monster(monster)
     if target and target.get("life_points"):
         # Expected damage against this boss (hit chance included) vs a typical setup of the guide's tier.
-        style, factor = max(((s, combat.loadout_dps(player, best_loadout(player, s), target)
+        style, factor = max(((s, combat.fitted_dps(player, s, target)
                               / max(1e-9, combat.reference_dps(99, tier, target, s))) for s in STYLES),
                             key=lambda t: t[1])
     else:
