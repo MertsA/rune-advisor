@@ -45,7 +45,25 @@ THALER_PER_HOUR = 12.0  # 1 per 5 minutes (Thaler page)
 RUNESPAN_POINTS_AT_99 = 3_000.0  # "roughly 3,000 points ... per hour" at 99 Runecrafting (Runespan points page)
 PEST_CONTROL_POINTS = 4  # a Veteran boat win
 PEST_CONTROL_MINUTES = 7.0  # a 2-3 minute game, the lander's 3-minute wait and the walk back: an assumption
-SLAYER_POINTS_PER_HOUR = 70.0  # as tracks/toolbelt.py
+# Slayer points per hour of tasks: Laniakea's 22 a task plus the 10th/50th bonuses average ~35 a task over a
+# 50-task cycle, at about 2 tasks an hour (an assumption). Before Smoking Kills every task pays half (the wiki's
+# Slayer points page; the quest's reward is "the full amount of Slayer points").
+SLAYER_POINTS_PER_HOUR = 70.0
+SLAYER_POINTS_QUEST = "Smoking Kills"
+
+
+def slayer_points_per_hour(player) -> float:
+    """Slayer points an hour of tasks pays this player: half until Smoking Kills is done (a quest the export
+    doesn't list counts as done, as before)."""
+    q = player.quests.get(SLAYER_POINTS_QUEST)
+    return SLAYER_POINTS_PER_HOUR * (0.5 if q is not None and not q.done else 1.0)
+
+
+def slayer_points_how(player) -> str:
+    q = player.quests.get(SLAYER_POINTS_QUEST)
+    if q is not None and not q.done:
+        return f"Slayer tasks (Laniakea: 11 a task, 55 every 10th, 165 every 50th; half until {SLAYER_POINTS_QUEST})"
+    return "Slayer tasks (Laniakea: 22 a task, 110 every 10th, 330 every 50th)"
 PILFER_POINTS_PER_HOUR = 900.0  # as tracks/toolbelt.py
 # Dungeoneering tokens (_dungeoneering_tokens).
 TOKEN_SHARE = 0.2  # tokens per floor xp
@@ -132,8 +150,8 @@ def earning(ctx: Context, currency: str) -> tuple[float, str, dict[str, float], 
     if currency == "pilfer points":
         return 1 / PILFER_POINTS_PER_HOUR, "Safecracking (Misthalin three-dial safes)", {}, 0.0
     if currency == "slayer points":
-        return (1 / SLAYER_POINTS_PER_HOUR, "Slayer tasks (Laniakea: 22 a task, 110 every 10th, 330 every 50th)",
-                {"Slayer": ctx.cost.rate("Slayer", p.level("Slayer")) / SLAYER_POINTS_PER_HOUR}, 0.0)
+        per_hour = slayer_points_per_hour(p)
+        return 1 / per_hour, slayer_points_how(p), {"Slayer": ctx.cost.rate("Slayer", p.level("Slayer")) / per_hour}, 0.0
     return None
 
 

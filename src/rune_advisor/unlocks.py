@@ -1,0 +1,193 @@
+"""Account unlocks worth getting early: one-off quests, task sets, levels and shop buys whose reward is not xp or an
+item a plan consumes but something the account keeps (an ability, a passive item, a teleport, a better rate).
+
+The list is hand-written from what guides for new players recommend, checked against the wiki (requirements, what
+each does). What the planner can measure it measures: an unlock with `affects` is granted to a copy of the player
+(`grant`) and the level plans of those skills are planned again (tracks/unlocks.py). What it cannot model yet
+(defensive abilities, passive healing, special attacks, teleports) is worth `weight` x the player's
+`unlock_value_hours`, an inherent value the user sets: an artificial reward, said as such wherever it shows.
+
+Not here because another track has them: Fort Forinthry buildings (fort), Dungeoneering scrolls (scrolls), fairy
+rings to build (fairy_rings), tool belt slots (toolbelt). Penguin Hide and Seek needs no unlock.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+from dataclasses import dataclass, field
+
+from .currencies import SLAYER_POINTS_QUEST
+from .mechanics import farming
+from .models import PlayerState, QuestStatus
+
+TOKENS = "Dungeoneering tokens"
+COINS = "Coins"
+# Skills whose supplies Managing Miscellania can bring in (kingdom.py: logs, fish, herbs, coal, flax, seeds).
+KINGDOM_SKILLS = ("Firemaking", "Fletching", "Construction", "Cooking", "Herblore", "Smithing", "Crafting", "Farming")
+_GRIMOIRE = re.compile(r"^Underworld Grimoire (\d)$")
+
+
+@dataclass(frozen=True)
+class Unlock:
+    key: str
+    title: str  # the guide's headline
+    effect: str  # what it does, in the wiki's terms
+    quests: tuple[str, ...] = ()  # to finish
+    achievement: str | None = None  # a task set to complete
+    levels: dict[str, int] = field(default_factory=dict)
+    buy: tuple[int, str] | None = None  # (price, currency)
+    items: tuple[str, ...] = ()  # holding any of these is having it (also what a what-if grants: the first)
+    belt_vars: tuple[str, ...] = ()  # tool belt vars that count as holding it
+    affects: tuple[str, ...] = ()  # skills whose plans the planner's models change with it: measured by re-planning
+    weight: float = 1.0  # x unlock_value_hours for the part no model covers; 0 when the models cover what it does
+    after: str | None = None  # another unlock that comes first (offered only once that one is had)
+    style: str | None = None  # only for players whose strongest combat style this is ("melee")
+    notes: tuple[str, ...] = ()
+
+
+UNLOCKS: tuple[Unlock, ...] = (
+    Unlock("dive", "Get 30 Agility for Dive",
+           "Dive: a second movement ability beside Surge (Agility 5); unlocks at Agility 30, with no quest since "
+           "July 2026", levels={"Agility": 30}),
+    Unlock("devotion", "Finish One Piercing Note for Devotion",
+           "Devotion: protection prayers and deflect curses block 100% for 9.6 s (+4.8 s a kill, up to 19.2 s); "
+           "15% adrenaline, 1 min cooldown", quests=("One Piercing Note",)),
+    Unlock("explorers_ring", "Finish the Lumbridge Medium tasks for the Explorer's ring 3",
+           "Explorer's ring 3: unlimited teleports to the cabbage patch south of Falador (beside a farming patch)",
+           achievement="Lumbridge Set Tasks - Medium", items=("Explorer's ring 3", "Explorer's ring 4")),
+    Unlock("salve", "Finish Haunted Mine for the Salve amulet",
+           "Salve amulet: +15% damage and hit chance against undead", quests=("Haunted Mine",),
+           items=("Salve amulet", "Salve amulet (e)")),
+    Unlock("salve_e", "Finish Lair of Tarn Razorlor for the Salve amulet (e)",
+           "Salve amulet (e): +20% damage and hit chance against undead (Tarn's diary used on a Salve amulet)",
+           quests=("Lair of Tarn Razorlor (miniquest)",), items=("Salve amulet (e)",), after="salve", weight=0.5),
+    Unlock("dragon_scimitar", "Buy a dragon scimitar after Monkey Madness",
+           "Dragon scimitar's special attack (25% adrenaline): +25% hit chance with slash weapons for a minute; kept "
+           "in the backpack as a switch", quests=("Monkey Madness",), levels={"Attack": 60}, buy=(100_000, COINS),
+           items=("Dragon scimitar",), style="melee"),
+    Unlock("aspects", "Finish Desert Treasure for the Vampyrism and Penance aspects",
+           "Ancient Magicks: Vampyrism (Magic 69) heals 5% of damage dealt, Penance (Magic 67) restores 5% of damage "
+           "taken as prayer points; 12 minutes a cast, one aspect at a time: the first passive healing most accounts get",
+           quests=("Desert Treasure",), levels={"Magic": 69}, weight=2.0),
+    Unlock("charming_imp", "Buy the charming imp",
+           "Charming imp: picks up (or turns into xp) every Summoning charm dropped",
+           levels={"Dungeoneering": 41, "Summoning": 21}, buy=(50_000, TOKENS), items=("Charming imp",),
+           belt_vars=("TOOLBELT_CHARMING_IMP", "TOOLBELT_CHARMING_IMP_BOUGHT")),
+    Unlock("bonecrusher", "Buy the bonecrusher",
+           "Bonecrusher: buries dropped bones for their Prayer xp as they drop",
+           levels={"Dungeoneering": 41, "Prayer": 21}, buy=(50_000, TOKENS), items=("Bonecrusher",),
+           belt_vars=("TOOLBELT_BONECRUSHER", "TOOLBELT_BONECRUSHER_BOUGHT")),
+    Unlock("bone_necklace", "Buy a twisted bird skull necklace to go with the bonecrusher",
+           "Twisted bird skull necklace (Prayer 30; split dragontooth at 60, demon horn at 90): every bone buried or "
+           "crushed restores prayer points, so prayers stay up while fighting",
+           levels={"Prayer": 30}, buy=(6_500, TOKENS), after="bonecrusher",
+           items=("Twisted bird skull necklace", "Split dragontooth necklace", "Demon horn necklace")),
+    Unlock("grimoire_1", "Finish the Underworld Easy tasks for the Underworld Grimoire 1",
+           "Underworld Grimoire 1: +3% ritual disturbance xp, +2.5% runes from impure essence, teleports to the City of Um",
+           achievement="Underworld Set Tasks - Easy", items=("Underworld Grimoire 1",), affects=("Necromancy",), weight=0.5),
+    Unlock("grimoire_2", "Finish the Underworld Medium tasks for the Underworld Grimoire 2",
+           "Underworld Grimoire 2: +6% ritual disturbance xp, +5% necroplasm, +5% runes from impure essence",
+           achievement="Underworld Set Tasks - Medium", items=("Underworld Grimoire 2",), affects=("Necromancy",),
+           after="grimoire_1", weight=0.5),
+    Unlock("grimoire_3", "Finish the Underworld Hard tasks for the Underworld Grimoire 3",
+           "Underworld Grimoire 3: +9% ritual disturbance xp, +10% necroplasm, +7.5% runes from impure essence",
+           achievement="Underworld Set Tasks - Hard", items=("Underworld Grimoire 3",), affects=("Necromancy",),
+           after="grimoire_2", weight=0.5),
+    Unlock("grimoire_4", "Finish the Underworld Elite tasks for the Underworld Grimoire 4",
+           "Underworld Grimoire 4: +12% ritual disturbance xp, +15% necroplasm, +10% runes from impure essence",
+           achievement="Underworld Set Tasks - Elite", items=("Underworld Grimoire 4",), affects=("Necromancy",),
+           after="grimoire_3", weight=0.5),
+    Unlock("slayer_points", f"Finish {SLAYER_POINTS_QUEST} for full Slayer points",
+           "Slayer tasks pay their full Slayer points (half before the quest)", quests=(SLAYER_POINTS_QUEST,), weight=0.0),
+    Unlock("giant_oyster", "Finish Beneath Cursed Tides for the Giant Oyster",
+           "Giant Oyster: a monthly D&D paying Farming and Fishing xp by level and a clue-reward loot roll",
+           quests=("Beneath Cursed Tides",)),
+    Unlock("kingdom", "Finish Throne of Miscellania to manage the kingdom",
+           "Managing Miscellania: 10 subjects gather logs, fish, herbs, coal or flax for coins while you do other things",
+           quests=("Throne of Miscellania",), affects=KINGDOM_SKILLS, weight=0.0),
+    Unlock("royal_trouble", "Finish Royal Trouble for a bigger kingdom",
+           "Managing Miscellania: 15 subjects instead of 10, each coin gathers 50% more, hardwood and farm seeds added",
+           quests=("Royal Trouble",), affects=KINGDOM_SKILLS, after="kingdom", weight=0.0),
+    Unlock("puzzle_box", "Finish Succession for the Infernal Puzzle Box on the tool belt",
+           "Infernal Puzzle Box: adrenaline no longer drains out of combat (tier 3, working from the tool belt after "
+           "Succession), more damage in the Wilderness", quests=("Succession",), items=("Infernal Puzzle Box",),
+           notes=("the box comes with Daughter of Chaos; its tiers are puzzles solved along the Zamorak quests",)),
+    Unlock("magic_secateurs", "Finish A Fairy Tale I for magic secateurs",
+           "Magic secateurs: +10% crop yield from herb, allotment, hops and flower patches",
+           quests=("A Fairy Tale I - Growing Pains",), items=("Magic secateurs",),
+           belt_vars=(farming.SECATEURS_BELT_VAR,), affects=("Herblore", "Farming"), weight=0.5),
+    Unlock("fairy_rings", "Finish A Fairy Tale II for the fairy rings",
+           "Fairy rings: a network of teleports across the world",
+           quests=("A Fairy Tale II - Cure a Queen",), weight=2.0),
+)
+BY_KEY = {u.key: u for u in UNLOCKS}
+
+
+def _quest_done(player: PlayerState, title: str) -> bool | None:
+    q = player.quests.get(title)
+    return None if q is None else q.done
+
+
+def _item_seen(player: PlayerState, u: Unlock) -> bool:
+    if any(player.vars.get(v) for v in u.belt_vars) or any(i in player.holdings for i in u.items):
+        return True
+    if (m := _GRIMOIRE.match(u.items[0])) if u.items else None:  # a higher tier replaces the lower ones
+        return any((h := _GRIMOIRE.match(name)) and int(h[1]) >= int(m[1]) for name in player.holdings)
+    return False
+
+
+def has(player: PlayerState, u: Unlock) -> bool | None:
+    """Whether the player has the unlock; None when the export can't say (a quest it doesn't list)."""
+    if _item_seen(player, u):
+        return True
+    if u.buy:  # bought things are only had when seen (the bank, the tool belt)
+        return False
+    if u.achievement:
+        a = player.achievements.get(u.achievement)
+        return None if a is None else a.completed
+    if u.quests:
+        done = [_quest_done(player, q) for q in u.quests]
+        return None if None in done else all(done)
+    return all(player.level(s) >= lvl for s, lvl in u.levels.items())
+
+
+STYLE_SKILLS = {"melee": ("Attack", "Strength"), "ranged": ("Ranged",), "magic": ("Magic",), "necromancy": ("Necromancy",)}
+
+
+def strongest_style(player: PlayerState) -> str:
+    """The combat style of the player's highest damage skill (melee on a tie: where a new account starts)."""
+    return max(STYLE_SKILLS, key=lambda s: max(player.level(k) for k in STYLE_SKILLS[s]))
+
+
+def open_unlocks(player: PlayerState) -> list[Unlock]:
+    """Unlocks the player lacks, leaving out those whose predecessor is still open, which the export can't judge,
+    or which serve a combat style that isn't the player's strongest."""
+    state = {u.key: has(player, u) for u in UNLOCKS}
+    style = strongest_style(player)
+    return [u for u in UNLOCKS if state[u.key] is False and (u.after is None or state[u.after])
+            and u.style in (None, style)]
+
+
+def grant(player: PlayerState, u: Unlock) -> PlayerState:
+    """A copy of `player` with the unlock in hand, for a what-if plan: its quests finished, its item in the bank
+    (or on the tool belt)."""
+    from .recommend.joint import _copy_player
+
+    p = _copy_player(player)
+    if u.quests:
+        p.quests = dict(p.quests)
+        for title in u.quests:
+            if (q := p.quests.get(title)) is not None:
+                p.quests[title] = dataclasses.replace(q, status=QuestStatus.COMPLETED)
+    if u.belt_vars:
+        p.vars = {**p.vars, u.belt_vars[0]: 1}
+    elif u.items:
+        bank = p.inventories.setdefault("BANK", {})
+        if _GRIMOIRE.match(u.items[0]):
+            for inv in p.inventories.values():
+                for name in [n for n in inv if _GRIMOIRE.match(n)]:
+                    del inv[name]
+        bank[u.items[0]] = bank.get(u.items[0], 0) + 1
+    return p
+

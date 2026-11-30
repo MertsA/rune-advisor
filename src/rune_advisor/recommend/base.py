@@ -181,6 +181,8 @@ class Context:
     prices: object | None = None
     unique_value_hours: float = 0.0  # rune_advisor.toml unique_value_hours: what a missing log unique is worth
     unlock_value_hours: float = 2.0  # rune_advisor.toml: what an unlock is worth for itself when it competes with xp
+    # [unlock_values] in rune_advisor.toml: hours for one unlock by its key (unlocks.py), replacing weight x the above.
+    unlock_values: dict[str, float] = field(default_factory=dict)
     _advance_time: object | None = field(default=None, repr=False)  # advance_time.allocation, worked out once
     prefer_exquisite_urns: bool = False  # rune_advisor.toml: exquisite urns whenever they can be made, cost aside
     _urn_options: dict = field(default_factory=dict, repr=False)

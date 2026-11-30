@@ -78,6 +78,7 @@ def context_for(player, settings, client: CachedClient, members: bool | None = N
         prices=None if player.ironman else _prices(client, player),
         unique_value_hours=settings.unique_value_hours,
         unlock_value_hours=settings.unlock_value_hours,
+        unlock_values=settings.unlock_values,
         prefer_exquisite_urns=settings.prefer_exquisite_urns,
         build_cost=build_cost,
     )

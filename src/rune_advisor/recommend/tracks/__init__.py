@@ -17,8 +17,9 @@ from .runescore import RuneScoreTrack
 from .scrolls import ScrollsTrack
 from .task_sets import TaskSetsTrack
 from .toolbelt import ToolbeltTrack
+from .unlocks import UnlocksTrack
 
 ALL_TRACKS = {t.name: t for t in (QuestPointsTrack, MilestoneTrack, RuneScoreTrack, GearTrack, FreeXpTrack, OutfitsTrack, TaskSetsTrack,
                                          CollectionLogsTrack, ToolbeltTrack, DartsTrack, DndTokensTrack,
                                          ArchaeologyGuildTrack, ScrollsTrack, DgBossTrack, FortTrack, BaseCampTrack, AdvanceTimeTrack, FairyRingsTrack,
-                                         ColossiTrack)}
+                                         ColossiTrack, UnlocksTrack)}

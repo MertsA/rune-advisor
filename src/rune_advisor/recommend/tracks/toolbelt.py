@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 from functools import cache
-from ... import datapkg
+from ... import currencies, datapkg
 
 from ..base import Candidate, Context
 from ..plans import Plan, quest_plan, skill_plan
@@ -29,11 +29,9 @@ CURRENCY_RATES = {
     "dungeoneering token": ("Dungeoneering", "Dungeoneering floors",
                             lambda ctx: 0.2 * ctx.cost.rate("Dungeoneering", ctx.player.level("Dungeoneering"))),
     "slayer point": ("Slayer", "Slayer tasks (Laniakea: 22 a task, 110 every 10th, 330 every 50th)",
-                     lambda ctx: SLAYER_POINTS_PER_HOUR),
+                     lambda ctx: currencies.slayer_points_per_hour(ctx.player)),
 }
-# Slayer points per hour of tasks: Laniakea's 22 a task plus the 10th/50th bonuses average ~35 a task over a
-# 50-task cycle, at about 2 tasks an hour (an assumption; balances aren't exported).
-SLAYER_POINTS_PER_HOUR = 70.0
+SLAYER_POINTS_PER_HOUR = currencies.SLAYER_POINTS_PER_HOUR  # the rate and its halving before Smoking Kills: currencies.py
 # Tools that need a separate unlock before they work from the belt ("Requires 500 slayer points to purchase
 # the ability for it to be added to the tool belt"): the item itself may already be in the bank.
 BELT_UNLOCK = re.compile(r"requires ([\d,]+) slayer points", re.I)

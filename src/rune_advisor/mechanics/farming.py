@@ -20,6 +20,7 @@ from . import data, interpolate_by_level, profile, row
 COMPOST_LIVES = {"None": 0, "Compost": 1, "Supercompost": 2, "Ultracompost": 3}
 DEFAULT_COMPOST = "Supercompost"  # assumption unless `compost` is set in the boosts table
 SECATEURS = 0.10
+SECATEURS_BELT_VAR = "TOOLBELT_FAIRY_SECATEURS"
 RING = 0.03
 # Crops per harvest where the seed infobox gives "Varies" (yield_per_harvest -1) or a figure the seed page
 # contradicts: the page's statement (averaged where it gives a range).
@@ -31,6 +32,11 @@ def _roll_key(seed: str) -> str:
     return seed.lower().replace(" ", "_").replace("'", "")
 
 
+def has_magic_secateurs(player: PlayerState) -> bool:
+    """Held, or on the tool belt (TOOLBELT_FAIRY_SECATEURS: where they usually are, and then no item is exported)."""
+    return bool(profile.has(player, "Magic secateurs", "*magic secateurs*") or player.vars.get(SECATEURS_BELT_VAR))
+
+
 def expected_yield(player: PlayerState, seed: dict, level: int | None = None) -> float | None:
     """Expected crops per patch for a seed record (recipe catalogue `seeds`), or None if unknown."""
     level = min(99, level or player.level("Farming"))
@@ -38,7 +44,7 @@ def expected_yield(player: PlayerState, seed: dict, level: int | None = None) ->
         roll = (data().get("seed_rolls") or {}).get(_roll_key(seed["seed"]))
         if not roll:
             return None
-        mod = (SECATEURS if profile.has(player, "Magic secateurs", "*magic secateurs*") else 0) + \
+        mod = (SECATEURS if has_magic_secateurs(player) else 0) + \
               (RING if profile.has(player, "Ring of Whispers") else 0)
         low, high = int(roll[0] * (1 + mod)), int(roll[1] * (1 + mod))
         keep = min(0.999, (interpolate_by_level(low, high, level) + 1) / 256)
