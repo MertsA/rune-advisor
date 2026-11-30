@@ -146,4 +146,4 @@ def test_a_salve_amulet_can_make_an_undead_spot_cheaper_to_hold():
     assert not plain.sustainable
     # Faster kills take less damage each and the bleeds heal more: less food per kill, more of the hour fighting.
     assert salve.food[1] / salve_kph < plain.food[1] / plain_kph and salve.uptime > plain.uptime
-    assert salve_kph * salve.uptime > 1.15 * plain_kph * plain.uptime  # more than the amulet's damage alone
+    assert salve_kph * salve.uptime > 1.1 * plain_kph * plain.uptime

@@ -9,10 +9,14 @@
   armour + g(Defence). Affinity: the monster's affinity for the style (its weakness: 90), Necromancy
   the middle of the three (Bucket:Infobox_monster). In PvM hit chance scales damage.
 - Crits: 10% chance; bonus damage rising from 10% at level 1 to 50% at 90.
-- DPS = AD x AVG_ABILITY_MULT x hit chance x (1 + 0.1 x crit bonus) / 1.8 s (one ability per global
-  cooldown). AVG_ABILITY_MULT stands in for rotations, prayers, perks and auras: it's fitted to the money
-  making guides' boss kill rates (scripts/calibrate_combat.py). Comparisons between loadouts and monsters,
-  and guide-anchored spots (whose overhead absorbs it), don't depend on it.
+- DPS = AD x hit chance x (1 + 0.1 x crit bonus) x the rotation's rate: the percent of ability damage per tick
+  the style's Revolution bar deals, played out ability by ability (mechanics/rotation.py: cooldowns, adrenaline,
+  channels, bleeds, conjures, the style's stacks and buffs) for the abilities the player's level and weapon form
+  give, against a target as tough as this one (a short fight never reaches an ultimate; a bleed is wasted on a
+  target that dies under it). Nothing is fitted to the guides' kill rates any more (it was one multiplier,
+  2.05 abilities' worth per global cooldown for everyone, until 2026-11-29): scripts/calibrate_combat.py now only
+  reports how the model compares with them. What the rotation leaves out (damage prayers and potions, auras,
+  perks, codex-unlocked abilities, weapon specials) is missing from the damage, listed in rotation.py.
 - Target bonuses: a monster's page lists what it is susceptible to ("undead slayer", "demon slayer"...); an item in
   TARGET_BONUS adds its damage and accuracy against monsters with its tag (the Salve amulet: 15%, enchanted 20%, against
   the undead). `fitted_loadout` wears such an item where it beats the slot's usual pick, so owning one shows up in
@@ -33,9 +37,6 @@ from ..models import PlayerState
 from . import data, row
 
 GCD_SECONDS = 1.8
-# Mean ability multiplier per global cooldown, fitted to 34 solo boss guides (scripts/calibrate_combat.py:
-# the median model damage time per kill equals the guide's time per kill).
-AVG_ABILITY_MULT = 2.05
 CRIT_CHANCE = 0.10
 DEFAULT_OVERHEAD_SECONDS = 6.0  # assumption: respawn/next target per kill
 MAX_KILLS_PER_HOUR = 300  # single-target spots
@@ -117,14 +118,35 @@ def loadout_stats(player: PlayerState, loadout) -> tuple[float, float]:
     return ad, acc
 
 
-def dps(ad: float, acc: float, level: int, monster: dict, style: str) -> float:
-    return ad * AVG_ABILITY_MULT * hit_chance(acc, monster, style) * (1 + CRIT_CHANCE * crit_bonus(level)) / GCD_SECONDS
+def weapon_form(loadout) -> tuple[str, bool]:
+    """(the weapon form melee's abilities care about, whether a Necromancy conduit is wielded)."""
+    slots = loadout.slots
+    if "2h weapon" in slots:
+        return "2h", False
+    off = "off-hand weapon" in slots
+    return ("dual" if off else "main"), off
+
+
+def dps(ad: float, acc: float, level: int, monster: dict, style: str, ability_level: int | None = None,
+        form: str = "2h", conduit: bool = True) -> float:
+    """Damage a second: one 100% hit's worth (ability damage x hit chance x crits) times what the style's
+    Revolution bar makes of it against a target this tough (rotation.rate, percent per tick). `ability_level` is
+    the level that unlocks the style's abilities (Attack for melee) where it differs from the damage level."""
+    from . import rotation
+
+    hit = ad * hit_chance(acc, monster, style) * (1 + CRIT_CHANCE * crit_bonus(level))
+    if hit <= 0:
+        return 0.0
+    toughness = 100 * (monster.get("life_points") or REFERENCE["life_points"]) / hit
+    return hit * rotation.rate(style, ability_level or level, form, conduit, toughness) / 100 / rotation.TICK_SECONDS
 
 
 def loadout_dps(player: PlayerState, loadout, monster: dict | None = None) -> float:
     ad, acc = loadout_stats(player, loadout)
     damage, accuracy = target_bonus(loadout, monster)
-    return dps(ad * damage, acc * accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE, loadout.style)
+    form, conduit = weapon_form(loadout)
+    return dps(ad * damage, acc * accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE,
+               loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit)
 
 
 def fitted_loadout(player: PlayerState, style: str, monster: dict | None):
@@ -154,7 +176,7 @@ def reference_dps(level: int, tier: int, monster: dict, style: str) -> float:
     """DPS of a typical setup at a level and weapon tier (a two-hander, REF_BONUS_PER_TIER bonus)."""
     tier = min(tier, REF_MAX_TIER)
     ad = ability_damage(level, two_h=tier, bonus=REF_BONUS_PER_TIER * tier)
-    return dps(ad, g(level) + 2.5 * g(tier), level, monster, style)
+    return dps(ad, g(level) + 2.5 * g(tier), level, monster, style)  # a two-hander; a conduit for Necromancy
 
 
 @cache
@@ -293,7 +315,7 @@ def method_rows(player: PlayerState) -> list[dict]:
             f"{overhead:.0f}s overhead per kill (from the guide)"
         rows.append(row(skill, g_row["method"], g_row["level_min"], g_row.get("level_max"), kph * per_kill,
                         requirements=g_row.get("requirements", ""), drop_sources=g_row.get("drop_sources"),
-                        assumptions=[how, f"average ability x{AVG_ABILITY_MULT} per {GCD_SECONDS}s, "
+                        assumptions=[how, "your Revolution bar simulated ability by ability; "
                                           f"guide gear = tier {min(g_row['level_min'], REF_MAX_TIER)}",
                                      *([keep.describe()] if keep is not None else [])],
                         sustained=keep.sustainable if keep is not None else None,

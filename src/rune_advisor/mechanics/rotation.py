@@ -1,0 +1,406 @@
+"""A Revolution bar played out tick by tick: what a combat style's abilities add up to against a given target.
+
+The abilities are the wiki's records (data/abilities.json, scripts/build_abilities.py): level, average damage in
+percent of ability damage, adrenaline, cooldown, what must be wielded, and how the damage arrives. Revolution fires
+the first ability on the bar that is off cooldown and affordable each time the player is free (the 3-tick global
+cooldown, or the end of a channel). `simulate` plays that against a stream of identical targets:
+
+- a target has `toughness`: the percent of ability damage it takes to kill (life points / damage of a 100% hit,
+  hit chance and crits folded in by the caller), and `gap` ticks pass between one dying and the next arriving;
+- damage arrives as the ability says: at once, spread over a channel that holds the player (and stops when the
+  target dies), as damage over time on the target (lost when it dies), or from a conjured spirit that stays with
+  the player for its minute;
+- adrenaline: +9% a basic ability (as the record says), spent by enhanced abilities and ultimates, kept between
+  targets;
+- the interactions the tooltips state, encoded by hand below: melee's Bloodlust stacks and the abilities that spend
+  them, Berserk, Chaos Roar, Meteor Strike's adrenaline, the Dismember -> Slaughter -> Massacre recast chain and
+  Punish's bonus on a target below half; magic's Sunshine and Combust -> Dragon Breath; ranged's Death's Swiftness,
+  Searing Winds, Imbue: Shadows and Piercing Shot's cut to Snipe; Necromancy's Necrosis and Finger of Death,
+  Residual Souls and Volley of Souls, the Spectral Scythe recasts, the conjures (one of each at a time, a minute
+  each, from the records' totals; Conjure Undead Army for all three) and Living Death.
+
+`best_bar` orders the bar by hill-climbing on kill time (move one ability at a time), once for short fights and once
+for long ones; `rate` is the resulting percent of ability damage per tick for a target of a given toughness,
+interpolated over a grid. Nothing here is fitted: a different answer needs a different mechanic.
+
+Left out (and so missing from the damage): abilities a codex or item unlocks ("Greater" versions, the Igneous cape
+and set variants: ownership isn't in the export), abilities Revolution won't fire, crit-chance buffs (Fury,
+Concentrated Blast, Smoke Tendrils' guaranteed crit beyond the record's figure), Flow, Tsunami's adrenaline on
+crits, Pulverise's adrenaline on a kill, Haunted, the Phantom Guardian, weapon specials, auto-attacks between
+abilities, familiars, damage-boosting prayers and potions, auras and perks, and anything a player does better by
+hand than Revolution does.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from functools import cache, lru_cache
+
+from .. import datapkg
+
+GCD_TICKS = 3
+TICK_SECONDS = 0.6
+SPIRIT_TICKS = 100  # a conjure's minute: the records' totals are 20 skeleton attacks, 14 ghost attacks
+DEATH_SKULLS_SINGLE = 500.0  # assumption: the record's 250%-750% against one target
+BLOODLUST_MAX, NECROSIS_MAX, SOULS_MAX = 4, 12, 3
+SHORT_FIGHT, LONG_FIGHT = 1_000.0, 15_000.0  # toughness the two bars are tuned on
+H_GRID = (150.0, 400.0, 1_000.0, 2_500.0, 6_000.0, 15_000.0, 40_000.0, 100_000.0)
+DEFAULT_GAP = 6  # ticks between targets
+SPLIT = 4_000.0  # toughness from which the long-fight bar is used
+TUNE_TICKS, TUNE_PASSES = 600, 2  # how long each trial order is played, and how many rounds of moves
+# Not simulated: no damage of their own, or an effect the model doesn't carry (see the module docstring).
+SKIPPED = {"Soul Strike", "Command Putrid Zombie", "Command Vengeful Ghost", "Conjure Phantom Guardian",
+           "Command Phantom Guardian"}
+EFFECT_ONLY = {"Berserk", "Death's Swiftness", "Living Death", "Imbue: Shadows"}  # no damage of their own
+BUFFS = {"Berserk": ("melee", 1.75, 33), "Sunshine": ("magic", 1.5, 50), "Death's Swiftness": ("ranged", 1.5, 50)}
+BLOODLUST_SPENDERS = {"Assault": 720.0, "Hurricane": 405.0,
+                      # Flurry with Bloodlust: +1% per 1% of life the target is missing, at most 65%: ~44% over a
+                      # whole fight (the mean of min(x, 0.65) for x from 0 to 1).
+                      "Flurry": 520.0 * 1.44}
+SPIRITS = {"Conjure Skeleton Warrior": ("skeleton",), "Conjure Putrid Zombie": ("zombie",),
+           "Conjure Vengeful Ghost": ("ghost",), "Conjure Undead Army": ("skeleton", "zombie", "ghost")}
+SCYTHE_STEP = {62: 0, 70: 1, 80: 2}  # the Spectral Scythe's three casts, by the level that unlocks each
+
+
+@cache
+def abilities() -> list[dict]:
+    path = datapkg.path("abilities.json")
+    return json.loads(path.read_text())["abilities"] if path.is_file() else []
+
+
+@lru_cache(maxsize=1024)
+def candidate_ids(style: str, level: int, form: str = "2h", conduit: bool = True) -> tuple[int, ...]:
+    """Indices (into abilities()) of what a player of this level and weapon form can put on a bar and Revolution
+    will fire."""
+    out = []
+    for i, a in enumerate(abilities()):
+        if a["style"] != style or a["level"] > level or a.get("greater") or a.get("manual") or a["name"] in SKIPPED:
+            continue
+        eq = a["equipment"]
+        if eq == "special" or (eq in ("2h", "dual", "main") and form != "any" and eq != form) \
+                or (eq == "conduit" and not conduit):
+            continue
+        if a["damage"] is None and a["name"] not in EFFECT_ONLY:
+            continue
+        if a["adrenaline"] is None and a["name"] != "Finger of Death":
+            continue
+        out.append(i)
+    return tuple(out)
+
+
+def candidates(style: str, level: int, form: str = "2h", conduit: bool = True) -> tuple[dict, ...]:
+    return tuple(abilities()[i] for i in candidate_ids(style, level, form, conduit))
+
+
+def _key(a: dict) -> str:
+    return f"{a['name']}@{a['level']}"  # the Spectral Scythe's three casts share a name
+
+
+def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, min_ticks: int = 1_500,
+             casts: dict | None = None) -> float:
+    """Ticks of fighting per kill for this bar order against targets of `toughness` percent."""
+    t = busy = fight = kills = at_kill = 0
+    adr = 0.0
+    hp = toughness
+    cd: dict[str, int] = {}
+    streams: list[list] = []  # [end tick, damage per tick, bound to the target, name]
+    until: dict[str, int] = {}  # buffs, spirits and timed windows by name
+    lust = necrosis = 0
+    souls = 0.0
+    dis_step = scy_step = 0
+    roar = False
+    waiting = 0
+    channel_end = gcd_end = 0
+    limit = max(60_000, int(toughness))
+    while t < limit and not (kills and fight >= min_ticks):
+        if waiting:
+            waiting -= 1
+            t += 1
+            continue
+        if until.get("Meteor Strike", 0) > t:
+            adr = min(100.0, adr + 4.5)
+        if t >= busy:
+            for a in bar:
+                name = a["name"]
+                key = _key(a)
+                if cd.get(key, 0) > t:
+                    continue
+                delta = a["adrenaline"]
+                dmg = a["damage"] or 0.0
+                dot, channel = a.get("dot", 0), a.get("channel", 0)
+                # What this cast needs beyond its cooldown.
+                if name == "Finger of Death":
+                    delta = -max(0.0, 60.0 - 10.0 * min(6, necrosis))
+                elif name == "Slaughter":
+                    if dis_step != 1 or until.get("dismember", 0) < t:
+                        continue
+                elif name == "Massacre":
+                    if dis_step != 2 or until.get("dismember", 0) < t:
+                        continue
+                elif name == "Spectral Scythe":
+                    step = SCYTHE_STEP[a["level"]]
+                    if step != (scy_step if until.get("scythe", 0) >= t else 0) or (step == 0 and cd.get("scythe", 0) > t):
+                        continue
+                elif name == "Volley of Souls":
+                    if souls < SOULS_MAX:
+                        continue
+                    dmg = 150.0 * int(souls)
+                elif name == "Command Skeleton Warrior":
+                    if until.get("skeleton", 0) <= t:
+                        continue
+                elif name in SPIRITS:
+                    if any(until.get(s, 0) > t for s in SPIRITS[name]):
+                        continue
+                elif name in BUFFS or name in EFFECT_ONLY:
+                    if until.get(name, 0) > t:
+                        continue
+                if dot and not a["cooldown"] and until.get("dot:" + name, 0) > t:
+                    continue  # still running on the target: recasting would only overwrite it
+                if adr + delta < 0:
+                    continue
+                # Cast it.
+                if name == "Death Skulls":
+                    dmg = DEATH_SKULLS_SINGLE
+                    cool = 17 if until.get("Living Death", 0) > t else a["cooldown"]
+                elif name == "Overpower" and until.get("Berserk", 0) > t:
+                    cool = 15
+                else:
+                    cool = a["cooldown"]
+                basic = a["type"] == "Basic"
+                gain = delta
+                if basic and until.get("Meteor Strike", 0) > t:
+                    gain *= 1.5
+                if name == "Touch of Death" and until.get("Living Death", 0) > t:
+                    gain += 6.0
+                if until.get("Imbue: Shadows", 0) > t and dmg:
+                    gain += 5.0 * a.get("hits", 1)
+                adr = max(0.0, min(100.0, adr + gain))
+                berserk = until.get("Berserk", 0) > t
+                if name in BLOODLUST_SPENDERS and lust >= BLOODLUST_MAX:
+                    dmg = BLOODLUST_SPENDERS[name]
+                    lust -= BLOODLUST_MAX
+                elif a.get("bloodlust") and name != "Berserk":
+                    lust = min(BLOODLUST_MAX * (2 if berserk else 1), lust + a["bloodlust"] * (2 if berserk else 1))
+                if name == "Punish" and hp < toughness / 2:
+                    dmg = a.get("damage_low_target", dmg)
+                elif name == "Dragon Breath" and until.get("dot:Combust", 0) > t:
+                    dmg *= 1.25
+                elif name == "Finger of Death":
+                    necrosis -= min(6, necrosis)
+                    if until.get("Living Death", 0) > t:
+                        dmg *= 1.5
+                elif name == "Touch of Death":
+                    necrosis = min(NECROSIS_MAX, necrosis + 4)
+                elif name == "Necromancy (ability)" and until.get("Living Death", 0) > t:
+                    necrosis = min(NECROSIS_MAX, necrosis + 2)
+                elif name == "Soul Sap":
+                    souls = min(SOULS_MAX, souls + 1)
+                elif name == "Volley of Souls":
+                    souls -= int(souls)
+                elif name == "Spectral Scythe":
+                    souls = min(SOULS_MAX, souls + 0.25)
+                    if SCYTHE_STEP[a["level"]] == 0:
+                        cd["scythe"] = t + a["cooldown"]  # the first cast's cooldown gates the next chain
+                    scy_step = (SCYTHE_STEP[a["level"]] + 1) % 3
+                    until["scythe"] = t + 25
+                    cool = 0
+                elif name == "Dismember":
+                    dis_step, until["dismember"] = 1, t + 40
+                elif name == "Slaughter":
+                    dis_step, until["dismember"] = 2, t + 40
+                elif name == "Massacre":
+                    dis_step = 0
+                elif name == "Piercing Shot":
+                    cd["Snipe@7"] = cd.get("Snipe@7", 0) - 4 * a.get("hits", 1)
+                elif name == "Galeshot":
+                    until["winds"] = t + 10
+                elif name == "Rapid Fire" and until.get("winds", 0) > t:
+                    until["winds"] += 8
+                elif name == "Living Death":
+                    until[name] = t + 50
+                    cd["Touch of Death@13"] = cd["Death Skulls@28"] = 0
+                elif name == "Meteor Strike":
+                    until[name] = t + 50
+                elif name == "Imbue: Shadows":
+                    until[name] = t + 50
+                elif name == "Berserk":
+                    until[name] = t + BUFFS[name][2]
+                    lust = min(2 * BLOODLUST_MAX, lust + 4)
+                elif name in BUFFS:
+                    until[name] = t + BUFFS[name][2]
+                # The style's damage buffs on what this cast deals.
+                mult = 1.0
+                for buff, (_style, factor, _ticks) in BUFFS.items():
+                    if buff != name and until.get(buff, 0) > t:
+                        mult *= factor
+                if until.get("winds", 0) > t and name != "Galeshot":
+                    mult *= 1.2
+                if roar and dmg:
+                    mult *= 1.75
+                    roar = False
+                if name == "Chaos Roar":
+                    roar = True
+                dmg *= mult
+                if dmg:
+                    if name in SPIRITS:
+                        for s in SPIRITS[name]:
+                            until[s] = t + SPIRIT_TICKS
+                        streams.append([t + SPIRIT_TICKS, dmg / SPIRIT_TICKS, False, name])
+                    elif name == "Sunshine":
+                        streams.append([t + 50, dmg / 50, False, name])
+                    elif channel:
+                        streams.append([t + channel, dmg / channel, True, name])
+                        channel_end = t + channel
+                    elif dot:
+                        streams.append([t + dot, dmg / dot, True, name])
+                        until["dot:" + name] = t + dot
+                    else:
+                        streams.append([t + 1, dmg, True, name])
+                cd[key] = t + cool
+                gcd_end = t + GCD_TICKS
+                busy = t + max(GCD_TICKS, channel)
+                if casts is not None:
+                    casts[key] = casts.get(key, 0) + 1
+                break
+        dealt = 0.0
+        if streams:
+            keep = []
+            for s in streams:
+                dealt += s[1]
+                if s[0] > t + 1:
+                    keep.append(s)
+            streams = keep
+        hp -= dealt
+        fight += 1
+        t += 1
+        if hp <= 0:
+            kills += 1
+            at_kill = fight
+            hp = toughness
+            streams = [s for s in streams if not s[2]]
+            for k in [k for k in until if k.startswith("dot:")]:
+                del until[k]
+            dis_step = 0 if until.get("dismember", 0) < t else dis_step
+            if channel_end > t:  # the channel's target died: free again once the global cooldown is up
+                busy = max(t, gcd_end)
+                channel_end = 0
+            waiting = gap
+    if kills:
+        return at_kill / kills
+    done = toughness - hp
+    return fight * toughness / done if done > 0 else math.inf
+
+
+def _initial(cands: list[dict]) -> list[dict]:
+    """A starting order: buffs and ultimates, enhanced abilities by damage, basics by damage, the style's plain
+    attack last (it is always ready, so nothing below it ever fires)."""
+    rank = {"Ultimate": 0, "Enhanced": 1, "Threshold": 1, "Basic": 2}
+    return sorted(cands, key=lambda a: (a["cooldown"] <= GCD_TICKS and a["type"] == "Basic" and not a.get("channel"),
+                                        rank[a["type"]], -(a["damage"] or 1e9)))
+
+
+def _climb(order: list[dict], toughness: float, gap: int) -> tuple[list[dict], float]:
+    best = simulate(tuple(order), toughness, gap, TUNE_TICKS)
+    for _ in range(TUNE_PASSES):
+        improved = False
+        for i in range(len(order)):
+            for j in range(len(order)):
+                if i == j:
+                    continue
+                trial = order[:]
+                trial.insert(j, trial.pop(i))
+                score = simulate(tuple(trial), toughness, gap, TUNE_TICKS)
+                if score < best * (1 - 1e-6):
+                    order, best, improved = trial, score, True
+        if not improved:
+            break
+    return order, best
+
+
+def _seeds(cands: list[dict]) -> list[list[dict]]:
+    """Starting orders for the climb: everything by the usual ranking, and one per ultimate with the adrenaline
+    saved for it. Revolution spends adrenaline on the first thing it can afford, so an ultimate only ever fires
+    when the cheaper spenders sit below the always-ready plain attack (off the bar, in effect): one move at a time
+    never gets there."""
+    base = _initial(cands)
+    out = [base]
+    spenders = [a for a in base if a["type"] != "Ultimate" and (a["adrenaline"] or 0) < 0 or a["name"] == "Finger of Death"]
+    for ult in (a for a in base if a["type"] == "Ultimate"):
+        others = [a for a in base if a["type"] == "Ultimate" and a is not ult]
+        kept = [a for a in base if a not in spenders and a not in others]
+        out.append(kept + spenders + others)
+    return out
+
+
+@lru_cache(maxsize=1024)
+def _best_order(ids: tuple[int, ...], toughness: float, gap: int) -> tuple[int, ...]:
+    """The order of these abilities that kills targets of `toughness` fastest: hill-climbing, one move at a time,
+    from each seed order."""
+    table = abilities()
+    order, _ = min((_climb(seed, toughness, gap) for seed in _seeds([table[i] for i in ids])), key=lambda r: r[1])
+    index = {id(a): i for i, a in enumerate(table)}
+    return tuple(index[id(a)] for a in order)
+
+
+def best_bar(style: str, level: int, form: str = "2h", conduit: bool = True, toughness: float = LONG_FIGHT,
+             gap: int = DEFAULT_GAP) -> tuple[dict, ...]:
+    """The bar order that kills targets of this toughness fastest, for what the player can use."""
+    ids = candidate_ids(style, level, form, conduit)
+    return tuple(abilities()[i] for i in _best_order(ids, toughness, gap)) if ids else ()
+
+
+@lru_cache(maxsize=4096)
+def live_curve(ids: tuple[int, ...], gap: int = DEFAULT_GAP) -> tuple[float, ...]:
+    """Percent of ability damage per tick at each H_GRID toughness, with the bar tuned for short or long fights:
+    simulated now (slow: scripts/build_rotations.py keeps the answers in data/rotations.json)."""
+    table = abilities()
+    out = []
+    for h in H_GRID:
+        order = _best_order(ids, SHORT_FIGHT if h < SPLIT else LONG_FIGHT, gap)
+        ticks = simulate(tuple(table[i] for i in order), h, gap)
+        out.append(h / ticks if ticks and ticks != math.inf else 0.0)
+    return tuple(out)
+
+
+# What changes the bar besides the level: melee's weapon form (Hurricane and Pulverise want a two-hander, Flurry two
+# weapons), and whether a Necromancy conduit (the off-hand lantern) is wielded for the conjures and Soul Sap.
+SETUPS = (("melee", "2h", True), ("melee", "dual", True), ("melee", "main", True), ("magic", "any", True),
+          ("ranged", "any", True), ("necromancy", "any", True), ("necromancy", "any", False))
+
+
+def setup_key(style: str, form: str, conduit: bool) -> str:
+    form = form if style == "melee" else "any"
+    return f"{style}|{form}|{'conduit' if conduit or style != 'necromancy' else 'no conduit'}"
+
+
+@cache
+def precomputed() -> dict[str, list[dict]]:
+    path = datapkg.path("rotations.json")
+    return json.loads(path.read_text())["setups"] if path.is_file() else {}
+
+
+def curve(style: str, level: int, form: str = "2h", conduit: bool = True) -> tuple[float, ...]:
+    """The damage curve over H_GRID for a player of this level and setup: precomputed where the data package has
+    it, else simulated."""
+    rows = precomputed().get(setup_key(style, form, conduit))
+    if rows:
+        usable = [r for r in rows if r["level"] <= level]
+        return tuple(usable[-1]["curve"]) if usable else ()
+    ids = candidate_ids(style, level, form if style == "melee" else "2h", conduit)
+    return live_curve(ids) if ids else ()
+
+
+def rate(style: str, level: int, form: str = "2h", conduit: bool = True, toughness: float = LONG_FIGHT) -> float:
+    """Percent of ability damage a tick the style's Revolution bar deals to targets of `toughness` percent
+    (interpolated over H_GRID in log toughness)."""
+    points = curve(style, level, form, conduit)
+    if not points:
+        return 0.0
+    h = min(max(toughness, H_GRID[0]), H_GRID[-1])
+    for i in range(len(H_GRID) - 1):
+        lo, hi = H_GRID[i], H_GRID[i + 1]
+        if h <= hi:
+            w = (math.log(h) - math.log(lo)) / (math.log(hi) - math.log(lo))
+            return points[i] + w * (points[i + 1] - points[i])
+    return points[-1]

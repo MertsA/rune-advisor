@@ -1,12 +1,12 @@
-"""Fit mechanics/combat.py's AVG_ABILITY_MULT to the money making guides' boss kill rates.
+"""Compare mechanics/combat.py with the money making guides' boss kill rates. A check, not a fit: the combat
+model has no multiplier to tune any more (mechanics/rotation.py plays the abilities out).
 
 Usage: python scripts/calibrate_combat.py
 
-For every solo boss guide (data/boss_rates.json) whose boss has combat stats, the model's damage time
-per kill (life points / DPS of a typical setup at the guide's gear tier, level 99, best style) is set
-against the guide's time per kill; the multiplier is scaled until the median ratio is 1 (the guides' time also holds phases and walking,
-so this is a conservative fit: kill rates won't beat the guides'). Bosses whose ratio is beyond
-OUTLIER (life points covering several phases, scripted fights) are left out.
+For every solo boss guide (data/boss_rates.json) whose boss has combat stats, the model's damage time per kill
+(life points / DPS of a typical setup at the guide's gear tier, level 99, best style) is set against the guide's
+time per kill. Bosses whose ratio is beyond OUTLIER (life points covering several phases, scripted fights) are
+left out.
 """
 
 from __future__ import annotations
@@ -39,16 +39,14 @@ def ratios() -> list[tuple[float, str]]:
 
 
 def main() -> None:
-    start = combat.AVG_ABILITY_MULT
-    # The outlier window moves with the multiplier: iterate to a fixed point.
-    for _ in range(20):
-        rs = ratios()
-        med = statistics.median(r for r, _ in rs)
-        if abs(med - 1) < 0.005:
-            break
-        combat.AVG_ABILITY_MULT *= med
-    print(f"{len(rs)} bosses; median model/guide time per kill {med:.3f}")
-    print(f"fitted AVG_ABILITY_MULT = {combat.AVG_ABILITY_MULT:.2f} (currently {start})")
+    rs = sorted(ratios())
+    med = statistics.median(r for r, _ in rs)
+    print(f"{len(rs)} solo boss guides; model damage time / guide time per kill: median {med:.2f}, "
+          f"quartiles {rs[len(rs) // 4][0]:.2f} - {rs[3 * len(rs) // 4][0]:.2f}")
+    print("(under 1: the model kills faster than the guide's whole kill, which also holds phases, walking and "
+          "banking; over 1: the model is missing damage the guide's setup has)")
+    for ratio, name in rs:
+        print(f"  {ratio:5.2f}  {name}")
 
 
 if __name__ == "__main__":

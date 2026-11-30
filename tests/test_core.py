@@ -118,7 +118,7 @@ def test_ironman_quest_costs_missing_items(player):
     player.ironman = True
     iron = Context(player=player, cost=CostModel.default(use_wiki=False), quest_info=quest_info)
     plan = quests_plan(iron, [title])
-    assert plan.hours > base + 1
+    assert plan.hours > base + 0.25  # the Tokkul comes at the combat sim's kill rate
     assert any("Ring of stone" in n for n in plan.needs)
     assert plan.uncertain  # the ring of visibility isn't in the fixture's export and has no drop source
 
