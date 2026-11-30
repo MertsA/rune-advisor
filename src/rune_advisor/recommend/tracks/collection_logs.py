@@ -27,6 +27,7 @@ from ..base import HIGH_ALCH_SECONDS, Candidate, Context, drop_coins_per_kill
 from ..plans import DEFAULT_TEST_HOURS
 from ...gear import STYLES
 from ..plans import MIN_REWARD_SHARE
+from ..supplies import supply_hours
 from .gear import MIN_GAIN, SUPPLY_TAX, _combat_gains, _tool_gains, _unlocks, upgrade_hours_saved
 
 BOSS_OVERHEAD_SECONDS = 60.0  # fallback when no guided boss can be fitted (banking, instance setup, phases)
@@ -132,9 +133,9 @@ class _CollectionLogs:
             kills = kills_to_collect([chances[i] for i in pets if chances[i]] if pets_only else known)
             unlocks = _unlocks(ctx, src, [])  # the boss's own requirements: log items needn't be wieldable
             kill_hours = kills / kph
-            supply = SUPPLY_TAX * kill_hours if p.ironman else 0.0
-            if supply:
-                unknowns.append(f"supplies: {SUPPLY_TAX:.0%} of boss time assumed for potions and food")
+            supply, supply_note = supply_hours(ctx, src, kill_hours, kph, SUPPLY_TAX) if p.ironman else (0.0, "")
+            if supply_note:
+                unknowns.append(supply_note)
             # Drops other plans are short of, at the gathering time each replaces.
             need_lines, need_hours = [], 0.0
             for item, chance, qty, _ in tables()["sources"].get(src, []):

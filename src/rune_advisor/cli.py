@@ -1263,3 +1263,41 @@ def data_rollback() -> None:
 
 if __name__ == "__main__":
     app()
+
+
+@app.command("sustain")
+def sustain_cmd(player: str, monster: str, hours: float = typer.Option(1.0, help="Hours of kills to supply"),
+                plugin: bool = True, beta: bool = BETA_OPT, plugin_only: bool = PLUGIN_ONLY_OPT,
+                snapshot: Path = SNAPSHOT_OPT, f2p: bool = F2P_OPT, group: list[str] = GROUP_OPT):
+    """Staying alive at a monster: the damage it deals you, what each prayer / aspect setup you can use leaves for
+    food and prayer potions, and the supplies the cheapest one takes (mechanics/sustain.py)."""
+    from .mechanics import combat, sustain
+    from .recommend.supplies import bones_dropped, supplies
+
+    ctx = _ctx(player, plugin, beta, plugin_only, snapshot, f2p, group)
+    p = ctx.player
+    m = combat.monster(monster)
+    rate = combat.kills_per_hour(p, monster) if m else None
+    if not m or not rate:
+        raise typer.Exit(f"no combat record for {monster}")
+    style, dps = combat.best_style(p, m)
+    loadout = combat.fitted_loadout(p, style, m)
+    atk = sustain.attack(p, m, loadout.armour)
+    console.print(f"[bold]{monster}[/bold]: your {style} deals {dps:,.0f} damage a second, ~{rate[0]:,.0f} kills/h (combat sim)")
+    if atk is None:
+        console.print("its record lists no attack to work from (or only one that would kill outright): no estimate")
+        return
+    console.print(f"it attacks with {atk.style} every {atk.interval:.1f}s, max hit {atk.max_hit:,.0f}, landing "
+                  f"{atk.hit_chance:.0%} against {loadout.armour:,.0f} armour and Defence {p.level('Defence')}: "
+                  f"{atk.per_second * 3600:,.0f} life points an hour of fighting before anything is switched on")
+    table = Table("Setup", "Damage /h", "Healed /h", "Food needed /h", "Prayer potions /h")
+    for s in sorted(sustain.setups(p, m, dps, rate[0], loadout.armour, bones_dropped(monster)),
+                    key=lambda s: (s.food + s.potions)):
+        table.add_row(" + ".join(s.using) or "nothing", f"{s.damage * 3600:,.0f}", f"{s.healing * 3600:,.0f}",
+                      f"{s.food * 3600:,.0f}", f"{s.potions * 3600:,.0f}")
+    console.print(table)
+    est = supplies(ctx, monster, hours, rate[0])
+    console.print(f"[bold]{hours:g}h of kills[/bold]: ~{est.hours:.2f}h of supplies with {' + '.join(est.using)}")
+    for line in [*est.lines, *est.unknowns]:
+        console.print(f"  {line}")
+    console.print("[dim]From the monster's listed attack only: mechanics, specials and damage-boosting potions aren't counted.[/dim]")

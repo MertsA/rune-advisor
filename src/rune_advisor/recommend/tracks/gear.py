@@ -28,9 +28,12 @@ from ...drops import TASK_ONLY_DROPS, boss_kills_per_hour, bosses, estimated_kil
 from ...gear import STYLES, _item, best_loadout, damage_score, equipment, owned_equipment
 from .. import gathering
 from ..base import HIGH_ALCH_SECONDS, Candidate, Context, drop_coins_per_kill
+from ..supplies import supply_hours
 from ..plans import MIN_REWARD_SHARE, Plan, quest_plan, skill_plan
 
-SUPPLY_TAX = 0.25  # ironman hours making potions/food per hour of bossing (assumption; collection logs too)
+# Ironman hours making potions/food per hour of bossing, where the monster's record gives the sustain model
+# nothing to work from (supplies.supply_hours simulates the rest); collection logs and darts too.
+SUPPLY_TAX = 0.25
 MIN_GAIN = 0.01  # ignore goals (a whole set) under 1%
 MIN_CHANCE = 1 / 50_000  # rare-table rolls of uniques aren't a plan
 # A source is only offered if it's within this factor of the item's fastest source (boss minions
@@ -258,7 +261,8 @@ def _crafted(ctx: Context) -> list[Candidate]:
         for m, n in drops.items():
             src, chance, rate = _drop_source(ctx, m, cache)
             kills = n / chance
-            supply = SUPPLY_TAX * kills / rate[0]
+            supply, supply_note = supply_hours(ctx, src, kills / rate[0], rate[0], SUPPLY_TAX)
+            unknowns.append(supply_note)
             hours += kills / rate[0] + supply
             lines.append(f"{n:,.0f} more {m}: ~{kills:,.0f} kills of {src} (~{kills / rate[0]:.1f}h + {supply:.1f}h supplies)")
             if "estimated" in rate[1]:
@@ -281,7 +285,7 @@ def _crafted(ctx: Context) -> list[Candidate]:
             + (f"; faster kills save ~{saved:.1f}h of your remaining {style} training (cost {gross:.1f}h -> {hours:.1f}h)"
                if saved >= 0.05 else ""),
             skills=set(plan.skills), needs=plan.needs + [l.split(" (~")[0] for l in lines],
-            unknowns=unknowns + plan.unknowns + [f"supplies: {SUPPLY_TAX:.0%} of kill time assumed"],
+            unknowns=unknowns + plan.unknowns,
         ))
     return out
 
@@ -350,7 +354,8 @@ def _wanted(ctx: Context) -> list[Candidate]:
         for m, n in drops.items():
             src, chance, rate = _drop_source(ctx, m, cache)
             kills = n / chance
-            supply = SUPPLY_TAX * kills / rate[0]
+            supply, supply_note = supply_hours(ctx, src, kills / rate[0], rate[0], SUPPLY_TAX)
+            unknowns.append(supply_note)
             hours += kills / rate[0] + supply
             lines.append(f"{n:,.0f} more {m}: ~{kills:,.0f} kills of {src} (~{kills / rate[0]:.1f}h + {supply:.1f}h supplies)")
             if "estimated" in rate[1] or "sim" in rate[1]:
@@ -369,7 +374,7 @@ def _wanted(ctx: Context) -> list[Candidate]:
                                for _ in [0] if other), *plan.steps],
             uncertain=bool(unknowns) or plan.uncertain, why="on your wanted list (overrides.toml)",
             skills=set(plan.skills), needs=plan.needs + [l.split(" (~")[0] for l in lines],
-            unknowns=unknowns + plan.unknowns + ([f"supplies: {SUPPLY_TAX:.0%} of kill time assumed"] if drops else []),
+            unknowns=unknowns + plan.unknowns,
         ))
     return out
 
@@ -420,7 +425,8 @@ class _Gear:
                     continue
                 kills = expected_kills([items[n] for n in names])
                 unlocks = _unlocks(ctx, src, names, kills / kph)
-                supply = SUPPLY_TAX * kills / kph if p.ironman else 0.0  # potions and food, made by hand
+                # Potions and food, made by hand by an ironman: simulated from the monster's attack where it has one.
+                supply, supply_note = supply_hours(ctx, src, kills / kph, kph, SUPPLY_TAX) if p.ironman else (0.0, "")
                 gross = kills / kph + supply + unlocks.hours
                 saved = upgrade_hours_saved(ctx, target, gain) if target in STYLES else 0.0
                 # The rest of the loot: coins and alchables, as time at the money-making rate less the casting.
@@ -434,7 +440,7 @@ class _Gear:
                     details=[f"~{kills:,.0f} kills for all {len(names)} ({' / '.join(f'1/{1 / items[n]:,.0f}' for n in sorted(names))}), {how}",
                              *unlocks.steps,
                              *(["group content: the guide's rate is for a team"] if group else []),
-                             f"+{supply:.1f}h making supplies (potions, food: {SUPPLY_TAX:.0%} of kill time assumed)",
+                             *([f"+{supply:.1f}h making supplies ({supply_note})"] if supply_note else []),
                              *([f"loot: ~{gp * kills / 1e6:,.1f}m gp in coins and alchables (~{coin_hours:.1f}h of money making)"]
                                if coin_hours >= 0.05 else [])],
                     uncertain=group or unlocks.uncertain or "estimated" in how,
@@ -443,7 +449,7 @@ class _Gear:
                        if saved >= 0.05 else ""), skills=set(unlocks.skills),
                     needs=unlocks.needs + [f"~{kills:,.0f} kills of {src} (~{kills / kph:.1f}h)"],
                     unknowns=unlocks.unknowns + (["group content: the guide's rate is for a team"] if group else [])
-                    + [f"supplies: {SUPPLY_TAX:.0%} of kill time assumed"]
+                    + ([supply_note] if supply_note else [])
                     + (["kill rate estimated from gear"] if "estimated" in how else []),
                 ))
         out += _crafted(ctx)

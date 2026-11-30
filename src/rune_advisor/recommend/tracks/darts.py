@@ -16,6 +16,7 @@ from ... import datapkg
 from ...drops import bosses, boss_kills_per_hour, boss_sim_kills_per_hour, drop_chance, tables
 from ...gear import STYLES
 from ..base import Candidate, Context
+from ..supplies import supply_hours
 from .gear import MIN_GAIN, SUPPLY_TAX, _combat_gains, _tool_gains, upgrade_hours_saved
 
 DART = "Deathtouched dart"
@@ -79,10 +80,10 @@ def kill_hours(ctx: Context, boss: str) -> tuple[float | None, str]:
     p = ctx.player
     if rate := boss_kills_per_hour(p, boss):
         h = 1 / rate.kills_per_hour
-        return h * (1 + SUPPLY_TAX if p.ironman else 1), f"{rate.kills_per_hour:,.1f} kills/h ({rate.guide.removeprefix('Money making guide/')})"
+        return h + (supply_hours(ctx, boss, h, rate.kills_per_hour, SUPPLY_TAX)[0] if p.ironman else 0), f"{rate.kills_per_hour:,.1f} kills/h ({rate.guide.removeprefix('Money making guide/')})"
     if sim := boss_sim_kills_per_hour(p, boss):
         h = 1 / sim[0]
-        return h * (1 + SUPPLY_TAX if p.ironman else 1), f"~{sim[0]:,.1f} kills/h (combat sim)"
+        return h + (supply_hours(ctx, boss, h, sim[0], SUPPLY_TAX)[0] if p.ironman else 0), f"~{sim[0]:,.1f} kills/h (combat sim)"
     return None, "no kill rate for you (no guide, no combat stats): a dart is the only way counted"
 
 
