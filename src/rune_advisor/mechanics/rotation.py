@@ -19,6 +19,15 @@ cooldown, or the end of a channel). `simulate` plays that against a stream of id
   Residual Souls and Volley of Souls, the Spectral Scythe recasts, the conjures (one of each at a time, a minute
   each, from the records' totals; Conjure Undead Army for all three) and Living Death.
 
+- Archaeology relic powers that change adrenaline (RELICS): Persistent Rage (5% every 2 ticks while out of combat,
+  so a fight starts on a full bar and the gaps between targets refill it), Fury of the Small (+1% a basic
+  ability), Heightened Senses (a 110% bar) and Conservation of Energy (10% back after an ultimate).
+
+Revolution fires whatever it can afford first, so a cheap spender high on the bar takes adrenaline an ultimate
+below it is waiting for; but only while that spender is off cooldown. Between its casts the bar refills, and an
+ultimate above it fires when the bar is full: which spenders can share a bar with an ultimate is a matter of their
+cooldowns, and the search finds it.
+
 `best_bar` orders the bar by hill-climbing on kill time (move one ability at a time), once for short fights and once
 for long ones; `rate` is the resulting percent of ability damage per tick for a target of a given toughness,
 interpolated over a grid. Nothing here is fitted: a different answer needs a different mechanic.
@@ -49,6 +58,10 @@ H_GRID = (150.0, 400.0, 1_000.0, 2_500.0, 6_000.0, 15_000.0, 40_000.0, 100_000.0
 DEFAULT_GAP = 6  # ticks between targets
 SPLIT = 4_000.0  # toughness from which the long-fight bar is used
 TUNE_TICKS, TUNE_PASSES = 600, 2  # how long each trial order is played, and how many rounds of moves
+# Relic powers the simulation carries: name -> monolith energy (the wiki's Relic powers page).
+RELICS = {"Persistent Rage": 150, "Fury of the Small": 150, "Heightened Senses": 350, "Conservation of Energy": 350}
+MAX_RELICS = 3
+RAGE_PER_TICK = 2.5  # Persistent Rage: 5% every 1.2 s out of combat
 # Not simulated: no damage of their own, or an effect the model doesn't carry (see the module docstring).
 SKIPPED = {"Soul Strike", "Command Putrid Zombie", "Command Vengeful Ghost", "Conjure Phantom Guardian",
            "Command Phantom Guardian"}
@@ -98,10 +111,15 @@ def _key(a: dict) -> str:
 
 
 def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, min_ticks: int = 1_500,
-             casts: dict | None = None) -> float:
-    """Ticks of fighting per kill for this bar order against targets of `toughness` percent."""
+             casts: dict | None = None, relics: frozenset = frozenset()) -> float:
+    """Ticks of fighting per kill for this bar order against targets of `toughness` percent, with these relic
+    powers active."""
     t = busy = fight = kills = at_kill = 0
-    adr = 0.0
+    rage = "Persistent Rage" in relics
+    small = 1.0 if "Fury of the Small" in relics else 0.0
+    conserve = 10.0 if "Conservation of Energy" in relics else 0.0
+    full = 110.0 if "Heightened Senses" in relics else 100.0
+    adr = full if rage else 0.0
     hp = toughness
     cd: dict[str, int] = {}
     streams: list[list] = []  # [end tick, damage per tick, bound to the target, name]
@@ -117,9 +135,11 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
         if waiting:
             waiting -= 1
             t += 1
+            if rage:
+                adr = min(full, adr + RAGE_PER_TICK)
             continue
         if until.get("Meteor Strike", 0) > t:
-            adr = min(100.0, adr + 4.5)
+            adr = min(full, adr + 4.5)
         if t >= busy:
             for a in bar:
                 name = a["name"]
@@ -168,14 +188,14 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
                 else:
                     cool = a["cooldown"]
                 basic = a["type"] == "Basic"
-                gain = delta
+                gain = delta + (small if basic and delta > 0 else 0.0) + (conserve if a["type"] == "Ultimate" else 0.0)
                 if basic and until.get("Meteor Strike", 0) > t:
                     gain *= 1.5
                 if name == "Touch of Death" and until.get("Living Death", 0) > t:
                     gain += 6.0
                 if until.get("Imbue: Shadows", 0) > t and dmg:
                     gain += 5.0 * a.get("hits", 1)
-                adr = max(0.0, min(100.0, adr + gain))
+                adr = max(0.0, min(full, adr + gain))
                 berserk = until.get("Berserk", 0) > t
                 if name in BLOODLUST_SPENDERS and lust >= BLOODLUST_MAX:
                     dmg = BLOODLUST_SPENDERS[name]
@@ -300,8 +320,8 @@ def _initial(cands: list[dict]) -> list[dict]:
                                         rank[a["type"]], -(a["damage"] or 1e9)))
 
 
-def _climb(order: list[dict], toughness: float, gap: int) -> tuple[list[dict], float]:
-    best = simulate(tuple(order), toughness, gap, TUNE_TICKS)
+def _climb(order: list[dict], toughness: float, gap: int, relics: frozenset = frozenset()) -> tuple[list[dict], float]:
+    best = simulate(tuple(order), toughness, gap, TUNE_TICKS, None, relics)
     for _ in range(TUNE_PASSES):
         improved = False
         for i in range(len(order)):
@@ -310,7 +330,7 @@ def _climb(order: list[dict], toughness: float, gap: int) -> tuple[list[dict], f
                     continue
                 trial = order[:]
                 trial.insert(j, trial.pop(i))
-                score = simulate(tuple(trial), toughness, gap, TUNE_TICKS)
+                score = simulate(tuple(trial), toughness, gap, TUNE_TICKS, None, relics)
                 if score < best * (1 - 1e-6):
                     order, best, improved = trial, score, True
         if not improved:
@@ -333,32 +353,45 @@ def _seeds(cands: list[dict]) -> list[list[dict]]:
     return out
 
 
-@lru_cache(maxsize=1024)
-def _best_order(ids: tuple[int, ...], toughness: float, gap: int) -> tuple[int, ...]:
+@lru_cache(maxsize=2048)
+def _best_order(ids: tuple[int, ...], toughness: float, gap: int, rage: bool = False) -> tuple[int, ...]:
     """The order of these abilities that kills targets of `toughness` fastest: hill-climbing, one move at a time,
-    from each seed order."""
+    from each seed order. Tuned with or without Persistent Rage, the relic that changes what a bar can afford."""
     table = abilities()
-    order, _ = min((_climb(seed, toughness, gap) for seed in _seeds([table[i] for i in ids])), key=lambda r: r[1])
+    relics = frozenset({"Persistent Rage"}) if rage else frozenset()
+    order, _ = min((_climb(seed, toughness, gap, relics) for seed in _seeds([table[i] for i in ids])), key=lambda r: r[1])
     index = {id(a): i for i, a in enumerate(table)}
     return tuple(index[id(a)] for a in order)
 
 
 def best_bar(style: str, level: int, form: str = "2h", conduit: bool = True, toughness: float = LONG_FIGHT,
-             gap: int = DEFAULT_GAP) -> tuple[dict, ...]:
+             gap: int = DEFAULT_GAP, rage: bool = False) -> tuple[dict, ...]:
     """The bar order that kills targets of this toughness fastest, for what the player can use."""
     ids = candidate_ids(style, level, form, conduit)
-    return tuple(abilities()[i] for i in _best_order(ids, toughness, gap)) if ids else ()
+    return tuple(abilities()[i] for i in _best_order(ids, toughness, gap, rage)) if ids else ()
 
 
-@lru_cache(maxsize=4096)
-def live_curve(ids: tuple[int, ...], gap: int = DEFAULT_GAP) -> tuple[float, ...]:
+def relic_key(relics) -> str:
+    return "+".join(sorted(relics))
+
+
+def relic_sets() -> list[frozenset]:
+    """Every combination of the simulated relic powers that fits the three slots."""
+    from itertools import combinations
+
+    names = sorted(RELICS)
+    return [frozenset(c) for n in range(min(MAX_RELICS, len(names)) + 1) for c in combinations(names, n)]
+
+
+@lru_cache(maxsize=8192)
+def live_curve(ids: tuple[int, ...], gap: int = DEFAULT_GAP, relics: frozenset = frozenset()) -> tuple[float, ...]:
     """Percent of ability damage per tick at each H_GRID toughness, with the bar tuned for short or long fights:
     simulated now (slow: scripts/build_rotations.py keeps the answers in data/rotations.json)."""
     table = abilities()
     out = []
     for h in H_GRID:
-        order = _best_order(ids, SHORT_FIGHT if h < SPLIT else LONG_FIGHT, gap)
-        ticks = simulate(tuple(table[i] for i in order), h, gap)
+        order = _best_order(ids, SHORT_FIGHT if h < SPLIT else LONG_FIGHT, gap, "Persistent Rage" in relics)
+        ticks = simulate(tuple(table[i] for i in order), h, gap, relics=relics)
         out.append(h / ticks if ticks and ticks != math.inf else 0.0)
     return tuple(out)
 
@@ -380,21 +413,23 @@ def precomputed() -> dict[str, list[dict]]:
     return json.loads(path.read_text())["setups"] if path.is_file() else {}
 
 
-def curve(style: str, level: int, form: str = "2h", conduit: bool = True) -> tuple[float, ...]:
-    """The damage curve over H_GRID for a player of this level and setup: precomputed where the data package has
-    it, else simulated."""
+def curve(style: str, level: int, form: str = "2h", conduit: bool = True, relics: frozenset = frozenset()
+          ) -> tuple[float, ...]:
+    """The damage curve over H_GRID for a player of this level and setup with these relic powers active:
+    precomputed where the data package has it, else simulated."""
     rows = precomputed().get(setup_key(style, form, conduit))
     if rows:
         usable = [r for r in rows if r["level"] <= level]
-        return tuple(usable[-1]["curve"]) if usable else ()
+        return tuple(usable[-1]["curves"][relic_key(relics)]) if usable else ()
     ids = candidate_ids(style, level, form if style == "melee" else "2h", conduit)
-    return live_curve(ids) if ids else ()
+    return live_curve(ids, DEFAULT_GAP, frozenset(relics)) if ids else ()
 
 
-def rate(style: str, level: int, form: str = "2h", conduit: bool = True, toughness: float = LONG_FIGHT) -> float:
+def rate(style: str, level: int, form: str = "2h", conduit: bool = True, toughness: float = LONG_FIGHT,
+         relics: frozenset = frozenset()) -> float:
     """Percent of ability damage a tick the style's Revolution bar deals to targets of `toughness` percent
     (interpolated over H_GRID in log toughness)."""
-    points = curve(style, level, form, conduit)
+    points = curve(style, level, form, conduit, relics)
     if not points:
         return 0.0
     h = min(max(toughness, H_GRID[0]), H_GRID[-1])

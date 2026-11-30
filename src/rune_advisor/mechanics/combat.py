@@ -127,18 +127,47 @@ def weapon_form(loadout) -> tuple[str, bool]:
     return ("dual" if off else "main"), off
 
 
+# Monolith energy by Archaeology level (the wiki's Relic powers page): what caps the relic powers active together.
+MONOLITH_ENERGY = ((120, 650), (90, 500), (70, 400), (40, 250), (5, 150))
+NO_RELICS = (frozenset(),)
+
+
+def relic_options(player: PlayerState) -> tuple[frozenset, ...]:
+    """The combinations of simulated relic powers (rotation.RELICS) this player can have active: unlocked (the
+    export's ARCH_RELIC_<NAME>_UNLOCKED; `relics = [...]` under [players.X.boosts] names the ones in use instead),
+    three at most, within the monolith energy of their Archaeology level. Which powers are actually set at the
+    monolith isn't exported: the best combination for the fight is assumed."""
+    from . import profile, rotation
+
+    key = (player.level("Archaeology"), id(player.vars))
+    cached = player.__dict__.get("_relic_options")
+    if cached and cached[0] == key:
+        return cached[1]
+    listed = profile.boosts(player).get("relics")
+    if listed is not None:
+        have = {n for n in rotation.RELICS if n.lower() in {str(x).lower() for x in listed}}
+    else:
+        have = {n for n in rotation.RELICS if player.vars.get(f"ARCH_RELIC_{n.upper().replace(' ', '_')}_UNLOCKED")}
+    energy = next((e for lvl, e in MONOLITH_ENERGY if player.level("Archaeology") >= lvl), 0)
+    out = tuple(r for r in rotation.relic_sets() if r <= have and sum(rotation.RELICS[n] for n in r) <= energy)
+    player.__dict__["_relic_options"] = (key, out or NO_RELICS)
+    return out or NO_RELICS
+
+
 def dps(ad: float, acc: float, level: int, monster: dict, style: str, ability_level: int | None = None,
-        form: str = "2h", conduit: bool = True) -> float:
+        form: str = "2h", conduit: bool = True, relics: tuple[frozenset, ...] = NO_RELICS) -> float:
     """Damage a second: one 100% hit's worth (ability damage x hit chance x crits) times what the style's
     Revolution bar makes of it against a target this tough (rotation.rate, percent per tick). `ability_level` is
-    the level that unlocks the style's abilities (Attack for melee) where it differs from the damage level."""
+    the level that unlocks the style's abilities (Attack for melee) where it differs from the damage level;
+    `relics` the relic power combinations to choose from (the best for this target counts)."""
     from . import rotation
 
     hit = ad * hit_chance(acc, monster, style) * (1 + CRIT_CHANCE * crit_bonus(level))
     if hit <= 0:
         return 0.0
     toughness = 100 * (monster.get("life_points") or REFERENCE["life_points"]) / hit
-    return hit * rotation.rate(style, ability_level or level, form, conduit, toughness) / 100 / rotation.TICK_SECONDS
+    best = max(rotation.rate(style, ability_level or level, form, conduit, toughness, r) for r in relics)
+    return hit * best / 100 / rotation.TICK_SECONDS
 
 
 def loadout_dps(player: PlayerState, loadout, monster: dict | None = None) -> float:
@@ -146,7 +175,7 @@ def loadout_dps(player: PlayerState, loadout, monster: dict | None = None) -> fl
     damage, accuracy = target_bonus(loadout, monster)
     form, conduit = weapon_form(loadout)
     return dps(ad * damage, acc * accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE,
-               loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit)
+               loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit, relic_options(player))
 
 
 def fitted_loadout(player: PlayerState, style: str, monster: dict | None):

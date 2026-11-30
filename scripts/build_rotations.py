@@ -3,9 +3,9 @@ planner never tunes a bar while planning (slow, and far slower in a browser).
 
 Usage: python scripts/build_rotations.py
 
-One entry per style, weapon form and level at which the style gains an ability: the bar order for short and for
-long fights (ability names, for reading) and the percent of ability damage per tick at each rotation.H_GRID
-toughness. Re-run after build_abilities.py or any change to the simulator's mechanics; a test checks the file
+One entry per style, weapon form and level at which the style gains an ability: the bar orders for short and for
+long fights, with and without Persistent Rage (ability names, for reading), and the percent of ability damage per
+tick at each rotation.H_GRID toughness for every combination of the simulated relic powers. Re-run after build_abilities.py or any change to the simulator's mechanics; a test checks the file
 against a fresh simulation of a few entries.
 """
 
@@ -34,12 +34,15 @@ def main() -> None:
             if not ids or ids == seen:
                 continue
             seen = ids
-            curve = rotation.live_curve(ids)
-            bars = {name: [rotation.abilities()[i]["name"] for i in rotation._best_order(ids, h, rotation.DEFAULT_GAP)]
-                    for name, h in (("short", rotation.SHORT_FIGHT), ("long", rotation.LONG_FIGHT))}
-            rows.append({"level": level, "curve": [round(c, 3) for c in curve], **bars})
-            print(f"{style} {form} conduit={conduit} level {level}: {[round(3 * c) for c in curve]} "
-                  f"({time.time() - started:.0f}s)", file=sys.stderr)
+            curves = {rotation.relic_key(r): [round(c, 3) for c in rotation.live_curve(ids, rotation.DEFAULT_GAP, r)]
+                      for r in rotation.relic_sets()}
+            bars = {name: [rotation.abilities()[i]["name"] for i in rotation._best_order(ids, h, rotation.DEFAULT_GAP, rage)]
+                    for name, h, rage in (("short", rotation.SHORT_FIGHT, False), ("long", rotation.LONG_FIGHT, False),
+                                          ("short, Persistent Rage", rotation.SHORT_FIGHT, True),
+                                          ("long, Persistent Rage", rotation.LONG_FIGHT, True))}
+            rows.append({"level": level, "curves": curves, "bars": bars})
+            print(f"{style} {form} conduit={conduit} level {level}: {[round(3 * c) for c in curves['']]} "
+                  f"rage {[round(3 * c) for c in curves['Persistent Rage']]} ({time.time() - started:.0f}s)", file=sys.stderr)
         out[rotation.setup_key(style, form, conduit)] = rows
     OUT.write_text(json.dumps({
         "source": "Simulated by mechanics/rotation.py from data/abilities.json (RuneScape Wiki ability records, "

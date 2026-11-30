@@ -76,6 +76,9 @@ def test_precomputed_curves_match_a_fresh_simulation():
     for style, level, form in (("melee", 21, "dual"), ("ranged", 36, "any")):
         ids = rotation.candidate_ids(style, level, form if style == "melee" else "2h", True)
         assert rotation.curve(style, level, form) == pytest.approx(rotation.live_curve(ids), abs=0.002)
+        rage = frozenset({"Persistent Rage"})
+        assert rotation.curve(style, level, form, relics=rage) == pytest.approx(
+            rotation.live_curve(ids, rotation.DEFAULT_GAP, rage), abs=0.002)
 
 
 def test_combat_dps_follows_the_rotation():
@@ -87,3 +90,53 @@ def test_combat_dps_follows_the_rotation():
     ad = combat.ability_damage(99, two_h=90, bonus=90)
     hit = ad * combat.hit_chance(combat.g(99) + 2.5 * combat.g(90), target, "melee") * (1 + 0.1 * combat.crit_bonus(99))
     assert 2 < high / (hit / 1.8) < 4
+
+
+def test_an_ultimate_fires_between_a_spenders_cooldowns():
+    # Asphyxiate takes 25% every 34 ticks; the basics between its casts make more than that, so the bar fills and
+    # Sunshine (first on the bar, 100%) gets its turn. Wild Magic (9 ticks) would have spent it all first.
+    casts: dict = {}
+    rotation.simulate(_bar("Sunshine", "Asphyxiate", "Magic (ability)", style="magic"), 100_000.0, gap=0, casts=casts)
+    assert casts["Sunshine@76"] > 3 and casts["Asphyxiate@59"] > casts["Sunshine@76"]
+
+
+def test_relic_powers_change_the_adrenaline():
+    bar = _bar("Sunshine", "Asphyxiate", "Magic (ability)", style="magic")
+    rage = frozenset({"Persistent Rage"})
+    # A full bar at the start: Sunshine opens the fight, which is most of a short one.
+    plain, opened = {}, {}
+    slow = rotation.simulate(bar, 900.0, gap=0, min_ticks=0, casts=plain)
+    fast = rotation.simulate(bar, 900.0, gap=0, min_ticks=0, casts=opened, relics=rage)
+    assert "Sunshine@76" in opened and "Sunshine@76" not in plain and fast < slow
+    # Between targets it refills the bar: a run of short kills goes faster.
+    assert rotation.simulate(bar, 500.0, gap=10, relics=rage) < rotation.simulate(bar, 500.0, gap=10)
+    # +1% a basic ability: a spender gets cast more often.
+    spender = _bar("Wild Magic", "Magic (ability)", style="magic")
+    without, with_fury = {}, {}
+    rotation.simulate(spender, 100_000.0, gap=0, casts=without)
+    rotation.simulate(spender, 100_000.0, gap=0, casts=with_fury, relics=frozenset({"Fury of the Small"}))
+    assert with_fury["Wild Magic@3"] / sum(with_fury.values()) > without["Wild Magic@3"] / sum(without.values())
+    assert len(rotation.relic_sets()) == 15  # every combination of the four that fits three slots
+
+
+def test_a_players_relic_options_follow_unlocks_and_monolith_energy():
+    from rune_advisor.models import PlayerState, Skill
+    from rune_advisor.xp import xp_at
+
+    def player(arch, *unlocked, **boosts):
+        p = PlayerState(name="PlayerOne")
+        p.skills = {"Archaeology": Skill("Archaeology", arch, xp_at("Archaeology", arch))}
+        p.vars = {f"ARCH_RELIC_{n.upper().replace(' ', '_')}_UNLOCKED": 1 for n in unlocked}
+        if boosts:
+            p.boosts = boosts
+        return p
+
+    assert combat.relic_options(player(99)) == (frozenset(),)
+    two = combat.relic_options(player(99, "Persistent Rage", "Fury of the Small", "Heightened Senses"))
+    # 500 energy at 90: Rage + Fury (300) fit together, either with Heightened Senses (500) does too, all three don't.
+    assert frozenset({"Persistent Rage", "Fury of the Small"}) in two
+    assert frozenset({"Persistent Rage", "Heightened Senses"}) in two
+    assert frozenset({"Persistent Rage", "Fury of the Small", "Heightened Senses"}) not in two
+    assert combat.relic_options(player(30, "Persistent Rage", "Fury of the Small")) == (
+        frozenset(), frozenset({"Fury of the Small"}), frozenset({"Persistent Rage"}))  # 150 energy: one at a time
+    assert combat.relic_options(player(99, "Persistent Rage", relics=[])) == (frozenset(),)  # overrides: none in use
