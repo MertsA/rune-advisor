@@ -51,7 +51,13 @@ from .. import datapkg
 
 GCD_TICKS = 3
 TICK_SECONDS = 0.6
-SPIRIT_TICKS = 100  # a conjure's minute: the records' totals are 20 skeleton attacks, 14 ghost attacks
+SPIRIT_TICKS = 105  # measured: a conjure's spirits end 105 ticks after the cast, and it is recast on that tick
+SPIRIT_ARRIVES = 5  # ticks from the cast until the spirit is out and can be commanded (measured)
+VOLLEY_AT = 2  # Residual Souls at which Revolution fires Volley of Souls (measured: at 2 and 3, never at 1)
+# A conjure's bar slot is its command while the spirit is out (measured): the skeleton's on its own cooldown, the
+# ghost's once per conjure (Haunted's bonus damage is not modelled). The zombie's would blow it up: left alone.
+COMMANDS = {"Conjure Skeleton Warrior": ("skeleton", "Command Skeleton Warrior"),
+            "Conjure Vengeful Ghost": ("ghost", "Command Vengeful Ghost")}
 DEATH_SKULLS_SINGLE = 500.0  # assumption: the record's 250%-750% against one target
 BLOODLUST_MAX, NECROSIS_MAX, SOULS_MAX = 4, 12, 3
 SHORT_FIGHT, LONG_FIGHT = 1_000.0, 15_000.0  # toughness the two bars are tuned on
@@ -107,6 +113,7 @@ def candidates(style: str, level: int, form: str = "2h", conduit: bool = True) -
     return tuple(abilities()[i] for i in candidate_ids(style, level, form, conduit))
 
 
+VIGOUR = "Ring of vigour"  # not a relic: passed with them, an effect that is simply on or off
 IMBUE_PER_HIT = 5.0
 # Hits that count for Shadow Imbued where the tooltip's hit count doesn't say (measured on a War's Retreat dummy,
 # 2026-11-30): Ricochet's two bounces come back to a lone target; Deadshot paid 30% for its 60% cost.
@@ -119,6 +126,11 @@ def _plain(style: str) -> dict | None:
     it still fired it, +9% each time)."""
     return next((a for a in abilities() if a["name"].endswith("(ability)") and a["style"] == style
                  and a["equipment"] == "any"), None)
+
+
+@functools.lru_cache(maxsize=None)
+def _named(name: str) -> dict | None:
+    return next((a for a in abilities() if a["name"] == name), None)
 
 
 def _with_plain(bar: tuple[dict, ...]) -> tuple[dict, ...]:
@@ -142,7 +154,9 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
     t = busy = fight = kills = at_kill = 0
     rage = "Persistent Rage" in relics
     small = 1.0 if "Fury of the Small" in relics else 0.0
-    conserve = 10.0 if "Conservation of Energy" in relics else 0.0
+    # 10% kept after an ultimate, from the relic and from the Ring of vigour (worn, or its passive unlocked after
+    # Extinction); the wiki says the two add. Measured with the passive alone: Death's Swiftness left 10%.
+    conserve = (10.0 if "Conservation of Energy" in relics else 0.0) + (10.0 if VIGOUR in relics else 0.0)
     full = 110.0 if "Heightened Senses" in relics else 100.0
     adr = (full if rage else 0.0) if start_adrenaline is None else float(start_adrenaline)
     hp = toughness
@@ -157,6 +171,7 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
     channel_end = gcd_end = 0
     limit = max_ticks if max_ticks is not None else max(60_000, int(toughness))
     bar = _with_plain(bar)
+    commanded: dict[str, int] = {}  # a once-per-conjure command -> the conjure (its end tick) it was given to
     drip_end = 0  # a channel under Shadow Imbued: 5% adrenaline with each later hit, one a tick
     while t < limit and not (kills and fight >= min_ticks):
         if waiting:
@@ -172,6 +187,16 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
         if t >= busy:
             for a in bar:
                 name = a["name"]
+                if name in COMMANDS and until.get(COMMANDS[name][0], 0) > t:
+                    spirit, command = COMMANDS[name]
+                    if until[spirit] - t > SPIRIT_TICKS - SPIRIT_ARRIVES or commanded.get(command) == until[spirit]:
+                        continue
+                    a = _named(command)
+                    if a is None:
+                        continue
+                    name = command
+                    if not a["cooldown"]:
+                        commanded[command] = until[spirit]
                 key = _key(a)
                 if cd.get(key, 0) > t:
                     continue
@@ -192,11 +217,11 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
                     if step != (scy_step if until.get("scythe", 0) >= t else 0) or (step == 0 and cd.get("scythe", 0) > t):
                         continue
                 elif name == "Volley of Souls":
-                    if souls < SOULS_MAX:
+                    if souls < VOLLEY_AT:
                         continue
                     dmg = 150.0 * int(souls)
                 elif name == "Command Skeleton Warrior":
-                    if until.get("skeleton", 0) <= t:
+                    if until.get("skeleton", 0) <= t or until["skeleton"] - t > SPIRIT_TICKS - SPIRIT_ARRIVES:
                         continue
                 elif name in SPIRITS:
                     if any(until.get(s, 0) > t for s in SPIRITS[name]):
@@ -204,8 +229,6 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
                 elif name in BUFFS or name in EFFECT_ONLY:
                     if until.get(name, 0) > t:
                         continue
-                if dot and not a["cooldown"] and until.get("dot:" + name, 0) > t:
-                    continue  # still running on the target: recasting would only overwrite it
                 if adr + delta < 0:
                     continue
                 # Cast it.
@@ -302,6 +325,8 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
                     if name in SPIRITS:
                         for s in SPIRITS[name]:
                             until[s] = t + SPIRIT_TICKS
+                        for _spirit, command in COMMANDS.values():  # a fresh spirit takes a command at once (measured)
+                            cd.pop(_key(_named(command)), None)
                         streams.append([t + SPIRIT_TICKS, dmg / SPIRIT_TICKS, False, name])
                     elif name == "Sunshine":
                         streams.append([t + 50, dmg / 50, False, name])
@@ -309,6 +334,9 @@ def simulate(bar: tuple[dict, ...], toughness: float, gap: int = DEFAULT_GAP, mi
                         streams.append([t + channel, dmg / channel, True, name])
                         channel_end = t + channel
                     elif dot:
+                        # Revolution recasts a damage over time that is still running (measured: Bloat twice in
+                        # 6 ticks); the new one replaces the old.
+                        streams = [x for x in streams if x[3] != name]
                         streams.append([t + dot, dmg / dot, True, name])
                         until["dot:" + name] = t + dot
                     else:
