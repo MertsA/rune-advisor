@@ -58,7 +58,9 @@ VOLLEY_AT = 2  # Residual Souls at which Revolution fires Volley of Souls (measu
 # ghost's once per conjure (Haunted's bonus damage is not modelled). The zombie's would blow it up: left alone.
 COMMANDS = {"Conjure Skeleton Warrior": ("skeleton", "Command Skeleton Warrior"),
             "Conjure Vengeful Ghost": ("ghost", "Command Vengeful Ghost")}
-DEATH_SKULLS_SINGLE = 500.0  # assumption: the record's 250%-750% against one target
+# Death Skulls on one target: it can't hit the same target twice running, so alone it goes target, caster (no
+# damage, a bounce used), target, caster, target: three hits of 250% (a player's account; measured per hit only).
+DEATH_SKULLS_SINGLE = 750.0
 BLOODLUST_MAX, NECROSIS_MAX, SOULS_MAX = 4, 12, 3
 SHORT_FIGHT, LONG_FIGHT = 1_000.0, 15_000.0  # toughness the two bars are tuned on
 H_GRID = (150.0, 400.0, 1_000.0, 2_500.0, 6_000.0, 15_000.0, 40_000.0, 100_000.0)
@@ -116,7 +118,8 @@ def candidates(style: str, level: int, form: str = "2h", conduit: bool = True) -
 VIGOUR = "Ring of vigour"  # not a relic: passed with them, an effect that is simply on or off
 IMBUE_PER_HIT = 5.0
 # Hits that count for Shadow Imbued where the tooltip's hit count doesn't say (measured on a War's Retreat dummy,
-# 2026-11-30): Ricochet's two bounces come back to a lone target; Deadshot paid 30% for its 60% cost.
+# 2026-11-30): Ricochet paid for three hits (two more dummies stood beside the target: a lone target is
+# unconfirmed); Deadshot paid 30% for its 60% cost.
 IMBUE_HITS = {"Ricochet": 3, "Deadshot": 6}
 
 
