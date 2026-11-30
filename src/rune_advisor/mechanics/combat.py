@@ -230,6 +230,22 @@ def anchored_kph(player_dps: float, life_points: float, overhead: float, aoe: fl
     return min(3600 / seconds, MAX_OVER_GUIDE * guide_kph)
 
 
+def spot_upkeep(player: PlayerState, name: str, m: dict, style: str, d: float, kph: float, aoe: float = 1.0,
+                overhead: float = DEFAULT_OVERHEAD_SECONDS):
+    """sustain.Upkeep for fighting `m` (page `name`) in `style` at `kph`, `aoe` of them at a time."""
+    from ..drops import tables
+    from . import sustain
+
+    loadout = fitted_loadout(player, style, m)
+    bones = [item for item, chance, *_ in tables()["sources"].get(name, [])
+             if item in sustain.BONE_CLASS and isinstance(chance, (int, float)) and chance >= 0.99]
+    # Healing abilities heal a share of the damage they deal: ability damage with the target's bonus and the hit chance.
+    ad, acc = loadout_stats(player, loadout)
+    damage, accuracy = target_bonus(loadout, m)
+    dealt = ad * damage * hit_chance(acc * accuracy, m, style)
+    return sustain.upkeep(player, m, d, kph, loadout.armour, bones, style, dealt, attackers=aoe, gap_seconds=overhead)
+
+
 GUIDE_STYLE = {"Attack": "melee", "Strength": "melee", "Defence": "melee", "Melee": "melee", "Ranged": "ranged",
                "Magic": "magic", "Necromancy": "necromancy"}
 
@@ -268,12 +284,19 @@ def method_rows(player: PlayerState) -> list[dict]:
         kph = anchored_kph(d, m["life_points"], overhead, aoe, guide_kph)
         if kph <= 0:
             continue
+        # Staying alive there (sustain.py): a spot the player doesn't out-heal loses time to bank trips.
+        used = GUIDE_STYLE[skill] if skill in GUIDE_STYLE and skill != "Melee" else best_style(player, m)[0]
+        keep = spot_upkeep(player, src, m, used, d, kph, aoe, overhead)
+        if keep is not None:
+            kph *= keep.uptime
         how = f"~{aoe:.1f} targets per kill time (AoE, from the guide)" if aoe > 1 else \
             f"{overhead:.0f}s overhead per kill (from the guide)"
         rows.append(row(skill, g_row["method"], g_row["level_min"], g_row.get("level_max"), kph * per_kill,
                         requirements=g_row.get("requirements", ""), drop_sources=g_row.get("drop_sources"),
                         assumptions=[how, f"average ability x{AVG_ABILITY_MULT} per {GCD_SECONDS}s, "
-                                          f"guide gear = tier {min(g_row['level_min'], REF_MAX_TIER)}"],
+                                          f"guide gear = tier {min(g_row['level_min'], REF_MAX_TIER)}",
+                                     *([keep.describe()] if keep is not None else [])],
+                        sustained=keep.sustainable if keep is not None else None,
                         activity=g_row["method"], kills_per_hour=kph,
                         # A best-case guide figure (Slayer's per-task maxima) stays one when re-rated.
                         figure=g_row.get("figure", "typical")))

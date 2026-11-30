@@ -86,3 +86,64 @@ def test_supplies_take_the_cheapest_setup_and_the_bank_first():
     hours, note = supply_hours(ctx, "General Graardor", 2.0, 20, 0.25)
     assert hours == 0 and "simulated" in note
     assert supply_hours(ctx, "No such monster", 2.0, 20, 0.25) == (0.5, "supplies: 25% of kill time assumed")
+
+
+def test_a_styles_own_healing():
+    necro = _player(Necromancy=40)
+    heals = dict(sustain.style_heals(necro, "necromancy", 1000))
+    assert heals["Vengeful ghost"] == pytest.approx(1.4 * 0.2 * 1000 / 4.2) and "Blood Siphon" in heals
+    assert sustain.style_heals(_player(Necromancy=30), "necromancy", 1000) == []
+    melee = _player(Attack=75)
+    assert [n for n, _ in sustain.style_heals(melee, "melee", 1000)] == ["Dismember", "Slaughter", "Massacre"]
+    assert [n for n, _ in sustain.style_heals(_player(Attack=55), "melee", 1000)] == ["Dismember"]
+    # A bleed cut short by the kill heals that much less; the ghost keeps attacking whatever dies.
+    full, short = dict(sustain.style_heals(melee, "melee", 1000)), dict(sustain.style_heals(melee, "melee", 1000, 3.6))
+    assert short["Massacre"] == pytest.approx(full["Massacre"] * 3.6 / 14.4)
+    assert dict(sustain.style_heals(necro, "necromancy", 1000, 2.0))["Vengeful ghost"] == heals["Vengeful ghost"]
+    assert sustain.style_heals(melee, "ranged", 1000) == []
+
+
+def test_upkeep_turns_missing_healing_into_lost_time():
+    hard = {**MONSTER, "melee_max_hit": 2000}
+    p = _player(Cooking=80)
+    keep = sustain.upkeep(p, hard, dps=500, kills_per_hour=100)
+    assert not keep.sustainable and keep.food[0] == "Shark" and keep.trips == pytest.approx(keep.food[1] / 24)
+    assert keep.uptime == pytest.approx(1 / (1 + keep.trips * 90 / 3600)) and "bank trip" in keep.describe()
+    # An ironman also makes the food, unless the bank already holds plenty.
+    p.ironman = True
+    iron = sustain.upkeep(p, hard, dps=500, kills_per_hour=100)
+    assert iron.making == pytest.approx(iron.food[1] * 12 / 3600) and iron.uptime < keep.uptime
+    p.inventories["BANK"]["Shark"] = 1_000_000
+    assert sustain.upkeep(p, hard, dps=500, kills_per_hour=100).making == 0
+    # Enough healing and nothing is lost.
+    easy = sustain.upkeep(_player(Necromancy=99), {**MONSTER, "melee_max_hit": 100}, dps=2000, kills_per_hour=100,
+                          style="necromancy", ability_damage=1500)
+    assert easy.sustainable and easy.uptime == 1 and "sustained with Vengeful ghost" in easy.describe()
+    # Several at once hit harder, up to a cap; a gap between kills lets Regenerate work.
+    assert sustain.upkeep(p, hard, 500, 100, attackers=50).setup.damage == pytest.approx(3 * keep.setup.damage)
+    assert sustain.upkeep(p, hard, 500, 100, gap_seconds=6).setup.healing > keep.setup.healing
+    assert sustain.upkeep(p, {"life_points": 5}, 500, 100) is None
+
+
+def test_a_salve_amulet_can_make_an_undead_spot_cheaper_to_hold():
+    from rune_advisor.mechanics import combat
+
+    undead = {"page": "Test wight", "life_points": 6000, "armour": 600, "defence_level": 40, "melee_affinity": 60,
+              "ranged_affinity": 60, "magic_affinity": 60, "attack_rate": 4, "melee_max_hit": 900, "melee_accuracy": 900,
+              "primary_attack_style": "melee", "susceptible_to": ["undead slayer"]}
+    gear = {"Rune scimitar": 1, "Off-hand rune scimitar": 1, "Rune platebody": 1, "Rune platelegs": 1}
+
+    def spot(bank):
+        p = _player(bank=bank, Attack=60, Strength=60, Cooking=45)
+        p.ironman = True
+        d = combat.fitted_dps(p, "melee", undead)
+        kph = 3600 / (undead["life_points"] / d + 6)
+        keep = combat.spot_upkeep(p, "Test wight", undead, "melee", d, kph)
+        return kph, keep
+
+    plain_kph, plain = spot(gear)
+    salve_kph, salve = spot({**gear, "Salve amulet": 1})
+    assert not plain.sustainable
+    # Faster kills take less damage each and the bleeds heal more: less food per kill, more of the hour fighting.
+    assert salve.food[1] / salve_kph < plain.food[1] / plain_kph and salve.uptime > plain.uptime
+    assert salve_kph * salve.uptime > 1.15 * plain_kph * plain.uptime  # more than the amulet's damage alone

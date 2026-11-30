@@ -79,8 +79,9 @@ def supplies(ctx: Context, monster_name: str, fight_hours: float, kills_per_hour
     if not m or fight_hours <= 0:
         return None
     style, dps = combat.best_style(p, m)
-    armour = combat.fitted_loadout(p, style, m).armour
-    options = sustain.setups(p, m, dps, kills_per_hour, armour, bones_dropped(monster_name))
+    loadout = combat.fitted_loadout(p, style, m)
+    options = sustain.setups(p, m, dps, kills_per_hour, loadout.armour, bones_dropped(monster_name), style,
+                             combat.loadout_stats(p, loadout)[0])
     if not options:
         return None
     # Damage is taken while the monster is up: the kill time's share of each kill (the rest is respawns, banking).

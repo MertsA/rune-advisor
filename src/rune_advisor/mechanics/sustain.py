@@ -20,11 +20,24 @@ What comes back (each needs what the wiki says it needs; `Setup` lists the ones 
 - one aspect (Desert Treasure): Vampyrism (Magic 69) heals 5% of each hit dealt, at most 50; Penance (Magic 67)
   turns 5% of each hit taken into prayer points, at most 100;
   both assumed to stay up whatever style is fought with (cast from the Ancient book, 12 minutes a cast);
+- the style's own healing, as part of its rotation (STYLE_HEALS, in ability damage): Necromancy's vengeful ghost
+  (level 40: 20% ability damage every 4.2 s, healing 140% of it, an ectoplasm per 42 s conjure) and Blood Siphon
+  (36: about 4.5 hits of 25% healing 70%, every 45 s; assumed to land on a lone target); melee's Dismember,
+  Slaughter and Massacre (Attack 50 / 60 / 75, since March 2026: bleeds of 240% / 540% / 720% ability damage healing
+  4% / 6% / 12% of it, the chain assumed once every 36 s); a bleed heals in proportion to how much of it the target
+  lives through;
+- Regenerate between kills where there is a gap: 0.2% of max life points per 1% adrenaline, of the adrenaline the
+  kill built (9% a global cooldown) that the rotation didn't spend (REGENERATE_KEPT, assumed half);
 - a bone necklace with the bonecrusher: prayer points per bone the kill drops (twisted bird skull 50; split
   dragontooth 50/100/100 and demon horn 50/100/150 for ordinary/big/dragon-class bones).
 Every combination the player can use is a `Setup`; the caller picks the cheapest to supply (sustain_cost.py).
 
-Not modelled yet: Necromancy's own healing (Blood Siphon, the vengeful ghost), tank armour's damage reduction,
+`upkeep` turns the cheapest setup into what a training spot feels: the food and potions an hour as backpack slots,
+a bank trip per SUPPLY_SLOTS of them, and so the share of the hour spent fighting. A spot the player out-heals
+loses nothing; one they don't loses time in proportion (bank trips, and for an ironman the time making the
+supplies), which is how "not sustainable in this gear, fine with a Salve amulet" shows in a kill rate.
+
+Not modelled yet: Blood Barrage and the other blood spells, tank armour's damage reduction,
 prayer bonus on drain, the rune cost of an aspect, a prayer renewal's six-minute trickle (counted as a lump), Rapid Renewal, the Regenerate ability between kills, eating's adrenaline cost, familiars.
 """
 
@@ -56,6 +69,29 @@ BONE_CLASS = {**dict.fromkeys(("Bones", "Burnt bones", "Bat bones"), 0),
               **dict.fromkeys(("Dragon bones", "Dinosaur bones", "Dagannoth bones", "Ourg bones", "Airut bones",
                                "Frost dragon bones", "Hardened dragon bones", "Reinforced dragon bones"), 2)}
 BONECRUSHER_VARS = ("TOOLBELT_BONECRUSHER", "TOOLBELT_BONECRUSHER_BOUGHT")
+# A style's own healing: (name, the skill and level it needs, ability damage healed per use, seconds between uses,
+# seconds the target has to live for the whole of it: a bleed cut short by the kill heals that much less).
+STYLE_HEALS = {
+    "necromancy": [("Vengeful ghost", "Necromancy", 40, 1.40 * 0.20, 4.2, 0.0),
+                   ("Blood Siphon", "Necromancy", 36, 0.70 * 4.5 * 0.25, 45.0, 5.4)],
+    "melee": [("Dismember", "Attack", 50, 0.04 * 2.40, 36.0, 9.6), ("Slaughter", "Attack", 60, 0.06 * 5.40, 36.0, 10.8),
+              ("Massacre", "Attack", 75, 0.12 * 7.20, 36.0, 14.4)],
+}
+ADRENALINE_PER_SECOND = 9 / 1.8  # a basic ability's 9% each global cooldown
+REGENERATE_KEPT = 0.5  # assumption: the share of the adrenaline a kill builds that is left for Regenerate
+REGENERATE_SHARE = 0.002  # of max life points per 1% adrenaline
+REGENERATE_GAP_SECONDS = 3.0  # the gap between kills it needs (it can't be used in combat)
+SUPPLY_SLOTS = 24  # assumption: backpack slots given to food and potions
+BANK_TRIP_SECONDS = 90.0  # assumption: there and back
+# An ironman's supplies are made by hand: seconds each (assumptions, until the gatherer's own costs are used here;
+# recommend/supplies.py already costs boss supplies that way). Other accounts buy them: no time counted.
+STOCK_HOURS = 20.0  # what the bank holds is free while it covers this many hours of the fight
+MAX_ATTACKERS = 3.0  # an area spot's speed-up over one target says several die together, not how many hit at once
+IRONMAN_FOOD_SECONDS = 12.0  # caught and cooked
+IRONMAN_POTION_SECONDS = 120.0  # a four-dose prayer potion: herb, secondary, mixing
+# The best fish a Cooking level cooks, for a player with no food in the bank.
+COOKED_AT = {"Trout": 15, "Salmon": 25, "Tuna": 30, "Lobster": 40, "Swordfish": 45, "Monkfish": 62, "Shark": 80,
+             "Cavefish": 88, "Rocktail": 93}
 # Life points a food heals (the wiki's Food page; since March 2026 the full value at any Constitution level).
 FOOD = {"Trout": 375, "Salmon": 625, "Tuna": 750, "Lobster": 1200, "Swordfish": 1400, "Monkfish": 1600, "Shark": 2000,
         "Sea turtle": 2050, "Great white shark": 2100, "Cavefish": 2200, "Manta ray": 2275, "Rocktail": 2300,
@@ -151,9 +187,23 @@ class Setup:
         return max(0.0, self.drain - self.restore)
 
 
+def style_heals(player: PlayerState, style: str | None, ability_damage: float, kill_seconds: float = 0.0
+                ) -> list[tuple[str, float]]:
+    """(name, life points a second) of the healing a style's own abilities give this player, against targets that
+    live `kill_seconds` (0: long enough for everything)."""
+    out = []
+    for name, skill, level, share, every, over in STYLE_HEALS.get(style, ()):
+        if player.level(skill) >= level:
+            lands = min(1.0, kill_seconds / over) if over and kill_seconds else 1.0
+            out.append((name, share * ability_damage / every * lands))
+    return out
+
+
 def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float = 0.0, armour: float = 0.0,
-           bones: list[str] = ()) -> list[Setup]:
-    """Every combination of overhead prayer and aspect the player can use against this monster."""
+           bones: list[str] = (), style: str | None = None, ability_damage: float = 0.0, attackers: float = 1.0,
+           gap_seconds: float = 0.0) -> list[Setup]:
+    """Every combination of overhead prayer and aspect the player can use against this monster, fought in `style`
+    with `attackers` of them hitting at once and `gap_seconds` between kills."""
     atk = attack(player, monster, armour)
     if atk is None:
         return []
@@ -168,12 +218,19 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
         aspects += [name for name, a in (("vampyrism", VAMPYRISM), ("penance", PENANCE)) if magic >= a["level"]]
     devotion = _done(player, DEVOTION["quest"])
     regen = max_life_points(player) * REGEN_SHARE_PER_SECOND
+    kill_seconds = monster["life_points"] / dps if dps > 0 and monster.get("life_points") else 0.0
+    own = style_heals(player, style, ability_damage, kill_seconds)
+    # Regenerate between kills: the adrenaline a second of fighting builds and keeps, as life points.
+    regenerate = (ADRENALINE_PER_SECOND * REGENERATE_KEPT * REGENERATE_SHARE * max_life_points(player)
+                  if gap_seconds >= REGENERATE_GAP_SECONDS and kill_seconds > 0 else 0.0)
     hit_dealt = dps * GCD_SECONDS / HITS_PER_GCD
     hits_dealt = HITS_PER_GCD / GCD_SECONDS  # a second
     per_kill, necklace = bone_prayer(player, list(bones))
     out = []
     for overhead, aspect in product(overheads, aspects):
-        s = Setup(healing=regen, damage=atk.per_second)
+        attackers = min(MAX_ATTACKERS, max(1.0, attackers))
+        s = Setup(healing=regen + sum(h for _, h in own) + regenerate, damage=atk.per_second * attackers)
+        s.using += [name for name, _ in own] + (["Regenerate between kills"] if regenerate else [])
         landed = atk.per_hit
         if overhead == "protect":
             blocked = PROTECT_REDUCTION
@@ -196,9 +253,85 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
             if not s.drain:
                 continue  # prayer points with nothing to spend them on
             s.using.append("Penance aspect")
-            s.restore += min(PENANCE["cap"], PENANCE["share"] * landed) * atk.hit_chance / atk.interval
+            s.restore += min(PENANCE["cap"], PENANCE["share"] * landed) * atk.hit_chance / atk.interval * attackers
         if per_kill and s.drain:
             s.using.append(f"{necklace} with the bonecrusher")
             s.restore += per_kill * kills_per_hour / 3600
         out.append(s)
     return out
+
+
+def best_food(player: PlayerState) -> tuple[str, float]:
+    """(food, life points) of the best food the player holds, else the best fish their Cooking level cooks."""
+    held = [f for f in FOOD if player.holdings.get(f)]
+    if held:
+        best = max(held, key=FOOD.get)
+        return best, FOOD[best]
+    cooking = player.level("Cooking")
+    best = max((f for f, lvl in COOKED_AT.items() if lvl <= cooking), key=FOOD.get, default="Trout")
+    return best, FOOD[best]
+
+
+def prayer_dose(player: PlayerState) -> tuple[str, float]:
+    """(potion, prayer points a dose) of the best prayer potion held, else the plain prayer potion."""
+    level = player.level("Prayer")
+    held = [f for f in PRAYER_DOSES if any(player.holdings.get(f"{f} ({d})") for d in range(1, 7))]
+    best = max(held or ["Prayer potion"], key=lambda f: PRAYER_DOSES[f][0] * level + PRAYER_DOSES[f][1])
+    return best, PRAYER_DOSES[best][0] * level + PRAYER_DOSES[best][1]
+
+
+@dataclass
+class Upkeep:
+    uptime: float  # share of the hour left for fighting once bank trips (and an ironman's supply making) are taken out
+    setup: Setup
+    food: tuple[str, float]  # (item, an hour of fighting)
+    potions: tuple[str, float]  # (potion, four-dose potions an hour of fighting)
+    trips: float  # bank trips an hour of fighting
+    making: float = 0.0  # an ironman's hours making the supplies, per hour of fighting
+
+    @property
+    def sustainable(self) -> bool:
+        return self.trips < 0.05
+
+    def describe(self) -> str:
+        how = " + ".join(self.setup.using) or "no prayer or healing"
+        if self.sustainable:
+            return f"sustained with {how}"
+        parts = [f"{n:,.0f} {item}" for item, n in (self.food, self.potions) if n >= 0.5]
+        making = (f", ~{self.making * 60:.0f} min making them (assumed {IRONMAN_FOOD_SECONDS:.0f}s a food, "
+                  f"{IRONMAN_POTION_SECONDS:.0f}s a potion)") if self.making else ""
+        return (f"not sustained ({how}): ~{' and '.join(parts)} an hour of fighting, a bank trip every "
+                f"{60 / self.trips:.0f} min{making} ({self.uptime:.0%} of the time left for kills)")
+
+
+def upkeep(player: PlayerState, monster: dict, dps: float, kills_per_hour: float, armour: float = 0.0,
+           bones: list[str] = (), style: str | None = None, ability_damage: float = 0.0, attackers: float = 1.0,
+           gap_seconds: float = 0.0) -> Upkeep | None:
+    """What keeping the fight going costs in backpack supplies and bank trips, with the setup needing the fewest;
+    None when the monster's record gives nothing to work from."""
+    options = setups(player, monster, dps, kills_per_hour, armour, bones, style, ability_damage, attackers, gap_seconds)
+    if not options:
+        return None
+    food, heal = best_food(player)
+    potion, dose = prayer_dose(player)
+    # Per second of fighting; the share of the clock spent fighting is the kill time's share of each kill.
+    kill_seconds = monster["life_points"] / dps if dps > 0 else 0.0
+    fighting = min(1.0, kill_seconds * kills_per_hour / 3600) if kills_per_hour else 1.0
+
+    def slots(s: Setup) -> tuple[float, float]:
+        return s.food * 3600 * fighting / heal, s.potions * 3600 * fighting / (4 * dose)
+
+    best = min(options, key=lambda s: sum(slots(s)))
+    foods, pots = slots(best)
+    trips = (foods + pots) / SUPPLY_SLOTS
+    making = 0.0
+    if player.ironman:
+        # The bank's own food and potions come first: nothing is made while they last STOCK_HOURS.
+        held_lp = sum(FOOD[f] * n for f in FOOD if (n := player.holdings.get(f)))
+        held_doses = sum(d * n for f in PRAYER_DOSES for d in range(1, 7) if (n := player.holdings.get(f"{f} ({d})")))
+        if held_lp < foods * heal * STOCK_HOURS:
+            making += foods * IRONMAN_FOOD_SECONDS / 3600
+        if held_doses < pots * 4 * STOCK_HOURS:
+            making += pots * IRONMAN_POTION_SECONDS / 3600
+    return Upkeep(1 / (1 + trips * BANK_TRIP_SECONDS / 3600 + making), best, (food, foods), (f"{potion} (4)", pots),
+                  trips, making)

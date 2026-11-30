@@ -1291,11 +1291,15 @@ def sustain_cmd(player: str, monster: str, hours: float = typer.Option(1.0, help
                   f"{atk.hit_chance:.0%} against {loadout.armour:,.0f} armour and Defence {p.level('Defence')}: "
                   f"{atk.per_second * 3600:,.0f} life points an hour of fighting before anything is switched on")
     table = Table("Setup", "Damage /h", "Healed /h", "Food needed /h", "Prayer potions /h")
-    for s in sorted(sustain.setups(p, m, dps, rate[0], loadout.armour, bones_dropped(monster)),
+    ad = combat.loadout_stats(p, loadout)[0]
+    gap = combat.DEFAULT_OVERHEAD_SECONDS
+    for s in sorted(sustain.setups(p, m, dps, rate[0], loadout.armour, bones_dropped(monster), style, ad, gap_seconds=gap),
                     key=lambda s: (s.food + s.potions)):
         table.add_row(" + ".join(s.using) or "nothing", f"{s.damage * 3600:,.0f}", f"{s.healing * 3600:,.0f}",
                       f"{s.food * 3600:,.0f}", f"{s.potions * 3600:,.0f}")
     console.print(table)
+    keep = combat.spot_upkeep(p, monster, m, style, dps, rate[0])
+    console.print(f"[bold]As a training spot[/bold] (one at a time, {gap:.0f}s between kills): {keep.describe()}")
     est = supplies(ctx, monster, hours, rate[0])
     console.print(f"[bold]{hours:g}h of kills[/bold]: ~{est.hours:.2f}h of supplies with {' + '.join(est.using)}")
     for line in [*est.lines, *est.unknowns]:
