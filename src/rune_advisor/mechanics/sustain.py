@@ -123,12 +123,15 @@ ANTISANGUINE = (("Extreme antisanguine", 0.4, 12, 85, "Heralds of Crimson"),
 # every 3 ticks from its first hit until ~12 ticks after its last, the same at 1 stack as at 7; untouched by
 # Protect from Melee, halved by Deflect Magic, 40% off under a super antisanguine (which leaves its melee hits alone).
 BLEEDS = {"Sanguine werewolf": (265.0, 3, "magic", "antisanguine")}
-# A poisonous monster (the infobox's flag): the Poison page gives no figure per monster. Measured once on the
-# beta (2026-12-03, run P1): an exiled kalphite marauder's poison (max hit 280) read 75 in COMBATV2_POISON_DAMAGE and
-# hit 41-69 (mean 55) every 16 ticks, 18 hits a poisoning, not fading over eight of them. ASSUMED for the rest: the
-# same share of the largest max hit, 0.2 a hit. An antipoison's dose stops it for its minutes (each potion's page);
-# the anti-poison totem (Daemonheim Rewards, pocket slot) for good.
-POISON_SHARE, POISON_SECONDS = 0.20, 9.6
+# A poisonous monster (the infobox's flag): the Poison page gives no figure per monster. Each has its own
+# strength, readable in COMBATV2_POISON_DAMAGE once poisoned (beta, 2026-12-03): an exiled kalphite marauder's 75
+# (max hit 280), a poison spider's 300 (max hit 600), so it doesn't follow the max hit closely. A hit lands every
+# 16 ticks, 18-19 a poisoning, at ~0.35-1.1 of the strength (marauder 41-69 then 21-41 as it ran out, spider
+# 108-327): ~0.8 on average. ASSUMED for monsters not measured: a strength of 0.4 of the largest max hit (between
+# the two). An antipoison's dose stops it for its minutes (each potion's page); the anti-poison totem (Daemonheim
+# Rewards, pocket slot) for good.
+POISON_STRENGTH = {"Exiled kalphite marauder": 75.0, "Poison spider": 300.0}
+POISON_SHARE, POISON_HIT, POISON_SECONDS = 0.40, 0.8, 9.6
 ANTIPOISONS = (("Antipoison++", 12), ("Super antipoison", 6), ("Antipoison", 3))
 ANTIPOISON_TOTEM = "Anti-poison totem"
 SUPPLY_SLOTS = 24  # assumption: backpack slots given to food and potions
@@ -307,11 +310,12 @@ def antipoison(player: PlayerState) -> tuple[str, float, bool] | None:
 
 
 def poison_taken(monster: dict) -> float:
-    """Life points a second a poisonous monster's poison takes (ASSUMED size, see POISON_SHARE)."""
+    """Life points a second a poisonous monster's poison takes (measured for a few, else assumed: POISON_SHARE)."""
     if not monster.get("is_poisonous"):
         return 0.0
     top = max(monster.get(f"{s}_max_hit") or 0 for s in ("melee", "ranged", "magic"))
-    return POISON_SHARE * top / POISON_SECONDS
+    strength = POISON_STRENGTH.get(monster.get("page") or "", POISON_SHARE * top)
+    return strength * POISON_HIT / POISON_SECONDS
 
 
 def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float = 0.0, armour: float = 0.0,
@@ -416,7 +420,8 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
                 s.carried.append((cure[0], cure[1], cure[2]))
         elif poisoned:
             s.damage += poisoned
-            s.using.append(f"its poison taken (ASSUMED ~{poisoned * POISON_SECONDS:.0f} every {POISON_SECONDS:g} s)")
+            how = "measured" if page in POISON_STRENGTH else "ASSUMED size"
+            s.using.append(f"its poison taken (~{poisoned * POISON_SECONDS:.0f} every {POISON_SECONDS:g} s, {how})")
         if drunk:
             s.using.append(potion[0])
             s.doses, s.dose_item, s.dose_made = potion[2], potion[0], potion[3]
