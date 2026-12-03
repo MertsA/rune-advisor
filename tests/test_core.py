@@ -2294,6 +2294,35 @@ def test_level_boosts_reach_and_doses(monkeypatch):
     assert lb.plan_boost(g, "Woodcutting", 102, 0.2) is None  # out of reach
 
 
+def test_spicy_stew_is_costed_in_attempts(monkeypatch):
+    """A spicy stew rolls its boost: cheap for a minute's work a few levels early, hopeless for anything long."""
+    from rune_advisor import level_boosts as lb
+    from rune_advisor.models import Quest, QuestStatus, Skill
+    from rune_advisor.recommend.gathering import Gatherer
+
+    monkeypatch.setattr(lb, "boosts", lambda: [])
+    done = lambda t: Quest(title=t, status=QuestStatus.COMPLETED, quest_points=1)  # noqa: E731
+    p = PlayerState(name="X", ironman=True, skills={"Herblore": Skill("Herblore", 90, xp_for_level(90)),
+                                                    "Summoning": Skill("Summoning", 90, xp_for_level(90))},
+                    inventories={"BANK": {"Stew": 500, "Brown spice (4)": 3}})
+    g = Gatherer(Context(player=p, cost=CostModel.default(player=p, use_wiki=False)))
+    assert lb.stew_plan(g, "Herblore", 95, 1 / 60) is None  # stews are made after Freeing Evil Dave
+    p.quests = {lb.STEW_MAKING_QUEST: done(lb.STEW_MAKING_QUEST)}
+    assert lb.stew_odds(p, 5) == (pytest.approx(1 / 12), 1.0) and lb.stew_odds(p, 6) == (0.0, 0.0)
+    before = lb.plan_boost(g, "Herblore", 95, 1 / 60)
+    assert before.boost == "Spicy stew" and before.doses == 12  # a 1 in 12 roll
+    assert lb.stew_plan(g, "Herblore", 96, 1 / 60) is None  # +6 needs Evil Dave's Big Day Out
+    assert lb.stew_plan(g, "Summoning", 92, 1 / 60) is None  # no spice moves Summoning
+    p.quests[lb.STEW_ODDS_QUEST] = done(lb.STEW_ODDS_QUEST)
+    chance, minutes = lb.stew_odds(p, 5)
+    assert chance == pytest.approx(0.375) and minutes == pytest.approx((0.125 * 1 + 0.25 * 2) / 0.375)
+    quick = lb.plan_boost(g, "Herblore", 95, 1 / 60)
+    assert quick.doses == 3 and quick.hours < before.hours  # the 12 held doses of spice cover three stews
+    assert quick.hours == pytest.approx(3 * lb.STEW_SECONDS / 3600)
+    long = lb.plan_boost(g, "Herblore", 96, 1.0)  # an hour at +6: 60 good rolls at 1 in 4
+    assert long.doses == 240 and long.hours > 20
+
+
 def test_boostable_gates_boost_others_train(monkeypatch):
     from rune_advisor import level_boosts as lb
     from rune_advisor.models import Skill

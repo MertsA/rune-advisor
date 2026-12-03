@@ -191,3 +191,15 @@ def test_a_guide_row_rated_with_a_named_weapon_is_anchored_on_it():
     rate = lambda p: next(r["xp_per_hour"] for r in combat.method_rows(p)  # noqa: E731
                           if r["method"].startswith("Sanguine bogolins") and r["skill"] == "Melee")
     assert rate(with_it) > rate(without)
+
+
+def test_a_melee_row_is_rated_in_the_melee_loadout():
+    """A combat skill's row pays that style's xp: a far stronger style of another kind doesn't speed it up."""
+    from rune_advisor.mechanics import combat
+
+    melee = dict(Attack=70, Strength=70, Defence=70)
+    weak = _player(bank={"Rune 2h sword": 1}, **melee)
+    mixed = _player(bank={"Rune 2h sword": 1, "Death guard (tier 90)": 1, "Skull lantern (tier 90)": 1},
+                    Necromancy=99, **melee)
+    rates = lambda p: {r["method"]: r["xp_per_hour"] for r in combat.method_rows(p) if r["skill"] == "Melee"}  # noqa: E731
+    assert rates(weak) and rates(mixed) == rates(weak)

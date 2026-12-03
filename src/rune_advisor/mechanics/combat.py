@@ -411,9 +411,9 @@ def method_rows(player: PlayerState) -> list[dict]:
         if not m or not m.get("life_points"):
             continue
         overhead, aoe = anchor_from_guide(src, guide_kph, g_row["level_min"], style, g_row.get("guide_gear"))
-        # The guide's style when it names one (Ranged, Magic...), else the player's best against it. A row rated
-        # with a named weapon (`guide_gear`) is fought in that weapon's style: its xp is that style's.
-        named = skill in GUIDE_STYLE and (skill != "Melee" or bool(g_row.get("guide_gear")))
+        # A combat skill's row is fought in that skill's style, with the player's best loadout for it: the xp is
+        # that style's, however much stronger another of the player's styles is. Slayer xp comes in any style.
+        named = skill in GUIDE_STYLE
         d = fitted_dps(player, GUIDE_STYLE[skill], m) if named else best_style(player, m)[1]
         kph = anchored_kph(d, m["life_points"], overhead, aoe, guide_kph)
         if kph <= 0:
