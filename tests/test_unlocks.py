@@ -252,3 +252,25 @@ def test_damage_prayers_and_potions_are_buffs_a_fight_may_use():
     drunk = sustain.upkeep(low, m, d, 100, extra_doses=10)
     assert prayed.trips > base.trips and "Ultimate Strength" in prayed.setup.using
     assert drunk.trips > base.trips
+
+
+def test_a_specific_weakness_needs_that_kind_of_weapon():
+    """A sanguine crawler is weak to arrows (affinity 90), not to ranged as such (70): a bow gets it, a crossbow
+    doesn't, and the loadout takes a weaker bow over a stronger crossbow where that deals more."""
+    from rune_advisor.mechanics import combat
+
+    crawler = combat.monster("Sanguine crawler")
+    assert crawler["weakness"] == ["arrows"] and crawler["weakness_affinity"] == 90
+    assert combat.affinity(crawler, "ranged", "arrows") == 90 and combat.affinity(crawler, "ranged", "bolts") == 70
+    assert combat.affinity(crawler, "ranged") == 90  # a typical setup brings the right weapon
+    assert combat.affinity(crawler, "melee", "slash") == 50
+    fire = {"magic_affinity": 60, "weakness_affinity": 90, "weakness": ["fire"]}
+    assert combat.affinity(fire, "magic", "spell-casting") == 90  # the element is a choice of spell
+    assert combat.affinity({"ranged_affinity": 50, "weakness_affinity": 90, "weakness": ["ranged"]}, "ranged", "bolts") == 50
+
+    tough = {"life_points": 50_000, "armour": 2400, "defence_level": 90, "ranged_affinity": 60,
+             "weakness_affinity": 90, "weakness": ["arrows"]}
+    p = _player(bank={"Eldritch crossbow": 1, "Zaryte bow": 1}, Ranged=95)
+    assert combat.fitted_loadout(p, "ranged", combat.REFERENCE).slots["2h weapon"].name == "Eldritch crossbow"
+    assert combat.fitted_loadout(p, "ranged", tough).slots["2h weapon"].name == "Zaryte bow"
+    assert combat.fitted_loadout(p, "ranged", {**tough, "weakness": ["bolts"]}).slots["2h weapon"].name == "Eldritch crossbow"

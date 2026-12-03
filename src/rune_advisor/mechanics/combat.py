@@ -6,7 +6,7 @@
   weapon tier (capped by the spell or ammo tier: assumed to match the weapon), b the style's bonus.
 - Hit chance (Hit chance page): affinity% x accuracy / armour rating, at most 100%. Accuracy =
   g(level) + 2.5 g(weapon tier) with g(x) = x^3/1250 + 4x + 40 (Attack for melee); armour rating =
-  armour + g(Defence). Affinity: the monster's affinity for the style (its weakness: 90), Necromancy
+  armour + g(Defence). Affinity: the monster's affinity for the style (90 for the kind of weapon it is weak to), Necromancy
   the middle of the three (Bucket:Infobox_monster). In PvM hit chance scales damage.
 - Crits: 10% chance; bonus damage rising from 10% at level 1 to 50% at 90.
 - DPS = AD x hit chance x (1 + 0.1 x crit bonus) x the rotation's rate: the percent of ability damage per tick
@@ -78,19 +78,38 @@ def crit_bonus(level: int) -> float:
     return 0.10 + 0.40 * (min(level, 90) - 1) / 89
 
 
-def affinity(monster: dict, style: str) -> float:
+# A monster's specific weakness (its infobox: "arrows", "slash", "fire"...) and the style that can use it. The
+# weakness affinity (usually 90) only counts for an attack of that kind: arrows, not any ranged weapon. A weakness
+# to a whole style uses that style's own affinity (the Hit chance page). Magic's elements are a choice of spell,
+# taken as made.
+WEAKNESS_STYLE = {"stab": "melee", "slash": "melee", "crush": "melee", "arrows": "ranged", "bolts": "ranged",
+                  "thrown": "ranged", "air": "magic", "water": "magic", "earth": "magic", "fire": "magic",
+                  "necromancy": "necromancy"}
+
+
+def weakness_met(monster: dict, style: str, attack: str | None = None) -> bool:
+    """Whether an attack in `style` with a weapon of kind `attack` (gear.Item.attack; None: whatever suits, as a
+    typical setup would bring) lands on the monster's specific weakness."""
+    weak = monster.get("weakness")
+    if weak is None:  # a record without the specific weakness: by style
+        return monster.get("weakness_by_class") == style
+    return any(WEAKNESS_STYLE.get(w) == style and (style in ("magic", "necromancy") or attack in (None, "", w))
+               for w in weak)
+
+
+def affinity(monster: dict, style: str, attack: str | None = None) -> float:
     vals = [monster.get(f"{s}_affinity") or 60 for s in ("melee", "ranged", "magic")]
-    if style == "necromancy":
-        return sorted(vals)[1]
-    if monster.get("weakness_by_class") == style and monster.get("weakness_affinity"):
-        return max(monster["weakness_affinity"], monster.get(f"{style}_affinity") or 60)
-    return monster.get(f"{style}_affinity") or 60
+    base = sorted(vals)[1] if style == "necromancy" else monster.get(f"{style}_affinity") or 60
+    if monster.get("weakness_affinity") and weakness_met(monster, style, attack):
+        return max(monster["weakness_affinity"], base)
+    return base
 
 
-def hit_chance(accuracy: float, monster: dict, style: str, bonus: float = 0.0) -> float:
-    """Chance to hit; `bonus` is a hit chance buff, added to the result (the game's "+N% hit chance")."""
+def hit_chance(accuracy: float, monster: dict, style: str, bonus: float = 0.0, attack: str | None = None) -> float:
+    """Chance to hit; `bonus` is a hit chance buff, added to the result (the game's "+N% hit chance"); `attack`
+    the weapon's kind, for a monster weak to one."""
     rating = math.floor((monster.get("armour") or 0) + g(monster.get("defence_level") or 1))
-    return min(1.0, affinity(monster, style) / 100 * accuracy / max(1, rating) + bonus)
+    return min(1.0, affinity(monster, style, attack) / 100 * accuracy / max(1, rating) + bonus)
 
 
 # Item -> (the susceptibility it needs on the target, extra damage, extra accuracy), from the items' wiki pages.
@@ -321,14 +340,14 @@ def relic_options(player: PlayerState) -> tuple[frozenset, ...]:
 
 def dps(ad: float, acc: float, level: int, monster: dict, style: str, ability_level: int | None = None,
         form: str = "2h", conduit: bool = True, relics: tuple[frozenset, ...] = NO_RELICS,
-        hit_bonus: float = 0.0) -> float:
+        hit_bonus: float = 0.0, attack: str | None = None) -> float:
     """Damage a second: one 100% hit's worth (ability damage x hit chance x crits) times what the style's
     Revolution bar makes of it against a target this tough (rotation.rate, percent per tick). `ability_level` is
     the level that unlocks the style's abilities (Attack for melee) where it differs from the damage level;
     `relics` the relic power combinations to choose from (the best for this target counts)."""
     from . import rotation
 
-    hit = ad * hit_chance(acc, monster, style, hit_bonus) * (1 + CRIT_CHANCE * crit_bonus(level))
+    hit = ad * hit_chance(acc, monster, style, hit_bonus, attack) * (1 + CRIT_CHANCE * crit_bonus(level))
     if hit <= 0:
         return 0.0
     toughness = 100 * (monster.get("life_points") or REFERENCE["life_points"]) / hit
@@ -341,7 +360,14 @@ def loadout_dps(player: PlayerState, loadout, monster: dict | None = None, buff:
     damage, accuracy, hit = target_bonus(loadout, monster)
     form, conduit = weapon_form(loadout)
     return dps(ad * damage * buff.damage, acc * accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE,
-               loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit, relic_options(player), hit)
+               loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit, relic_options(player), hit,
+               weapon_attack(loadout))
+
+
+def weapon_attack(loadout) -> str:
+    """The kind of attack a loadout's weapon makes ("slash", "arrows"...; "" unarmed): the main hand's."""
+    weapon = loadout.slots.get("2h weapon") or loadout.slots.get("main hand weapon")
+    return weapon.attack if weapon else ""
 
 
 def wield(slots: dict, items) -> dict | None:
@@ -373,13 +399,19 @@ def fitted_loadout(player: PlayerState, style: str, monster: dict | None, extra=
 
     out = best_loadout(player, style)
     tags = (monster or {}).get("susceptible_to") or ()
-    if not tags:
+    if not tags and not (monster or {}).get("weakness"):
         return out
-    fits = [i for i in [*owned_equipment(player), *extra] if (b := item_bonus(i.name)) and b[0] in tags
-            and i.cls in (style, "hybrid", "all", "none")
-            and all(player.level(s) >= lvl for s, lvl in i.reqs.items())]
+    usable = [i for i in [*owned_equipment(player), *extra] if i.cls in (style, "hybrid", "all", "none")
+              and all(player.level(s) >= lvl for s, lvl in i.reqs.items())]
+    fits = [i for i in usable if (b := item_bonus(i.name)) and b[0] in tags]
     sets = [(i,) for i in fits] + [(a, b) for a in fits for b in fits
                                    if a.slot == "main hand weapon" and b.slot == "off-hand weapon"]
+    # A monster weak to one kind of weapon (arrows, slash): the best owned of that kind may beat a stronger other.
+    for kind in [w for w in (monster or {}).get("weakness") or () if WEAKNESS_STYLE.get(w) == style]:
+        of_kind = [i for i in usable if i.cls == style and i.attack == kind]
+        best = {slot: max((i for i in of_kind if i.slot == slot), key=lambda i: (i.damage, i.accuracy), default=None)
+                for slot in ("2h weapon", "main hand weapon")}
+        sets += [(i,) for i in best.values() if i]
     best = loadout_dps(player, out, monster)
     for items in sets:
         slots = wield(out.slots, items)
@@ -498,7 +530,7 @@ def spot_upkeep(player: PlayerState, name: str, m: dict, style: str, d: float, k
     # Healing abilities heal a share of the damage they deal: ability damage with the target's bonus and the hit chance.
     ad, acc = loadout_stats(player, loadout, buff)
     damage, accuracy, hit = target_bonus(loadout, m)
-    dealt = ad * damage * buff.damage * hit_chance(acc * accuracy, m, style, hit)
+    dealt = ad * damage * buff.damage * hit_chance(acc * accuracy, m, style, hit, weapon_attack(loadout))
     return sustain.upkeep(player, m, d, kph, loadout.armour, bones, style, dealt, attackers=aoe, gap_seconds=overhead,
                           extra_drain=buff.drain, extra_doses=buff.doses, extra_using=buff.using, worn=loadout)
 
