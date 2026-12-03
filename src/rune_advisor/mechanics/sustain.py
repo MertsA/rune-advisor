@@ -6,7 +6,8 @@ listed anywhere as "good": it is in SOURCES below with what it does, and a playe
 Incoming damage (the monster's wiki record, mechanics.json):
 - it attacks every `attack_rate` ticks in its primary style, landing with the Hit chance page's formula turned
   round: affinity x its accuracy / the player's armour rating (worn armour + the Defence level's bonus), with the
-  neutral player affinity (55);
+  affinity of the armour worn against that style (player_affinity: 50 / 60 / 70 by class); tank armour takes
+  its PvM reduction off the hit (tank_reduction);
 - a landed hit averages half its max hit (assumed uniform). A boss's mechanics, specials and phases are not in the
   record: for bosses this is a rough figure, and callers flag it. A listed max hit of the player's whole life
   points or more is a mechanic to avoid, not an attack to out-eat: no estimate then.
@@ -47,7 +48,7 @@ a bank trip per SUPPLY_SLOTS of them, and so the share of the hour spent fightin
 loses nothing; one they don't loses time in proportion (bank trips, and for an ironman the time making the
 supplies), which is how "not sustainable in this gear, fine with a Salve amulet" shows in a kill rate.
 
-Not modelled yet: Blood Barrage and the other blood spells, tank armour's damage reduction,
+Not modelled yet: Blood Barrage and the other blood spells,
 prayer bonus on drain, the rune cost of an aspect, a prayer renewal's six-minute trickle (counted as a lump), Rapid Renewal, the Regenerate ability between kills, eating's adrenaline cost, familiars.
 """
 
@@ -60,7 +61,17 @@ from ..models import PlayerState
 from .combat import GCD_SECONDS, g
 
 TICK_SECONDS = 0.6
-PLAYER_AFFINITY = 55  # neutral; the armour's style can move it +-10 (not modelled)
+# How easily a style lands on the player (the Affinity page, since the Combat Style Modernisation): each worn
+# piece counts 70 against the style its class is weak to, 50 against the one it is strong against, 60 otherwise
+# (hybrid, Necromancy and classless pieces, and Necromancy attacks: always 60), averaged by the pieces' armour.
+PLAYER_AFFINITY = 60
+WEAK_TO = {"melee": "magic", "ranged": "melee", "magic": "ranged"}  # armour class -> the style that lands on it
+STRONG_AGAINST = {"melee": "ranged", "ranged": "magic", "magic": "melee"}
+# Tank armour in PvM (the Armour page): each of head, body, legs, gloves, boots takes 0.02% a level off damage, a
+# shield 0.1% a level. The equipment table doesn't say which pieces are tank: taken as class armour with no damage
+# bonus (power armour's mark).
+TANK_SLOTS = ("head", "torso", "legs", "hands", "feet")
+TANK_PIECE, TANK_SHIELD = 0.0002, 0.001
 HITS_PER_GCD = 2.0  # assumption: the average ability lands its damage in two hits (per-hit caps depend on it)
 REGEN_SHARE_PER_SECOND = 0.001 / 6
 PROTECT_LEVEL = {"magic": 37, "ranged": 40, "melee": 43, "necromancy": 46}
@@ -153,8 +164,35 @@ def max_life_points(player: PlayerState) -> float:
     return 100.0 * max(10, player.level("Constitution" if "Constitution" in player.skills else "Hitpoints"))
 
 
-def attack(player: PlayerState, monster: dict, armour: float = 0.0) -> Attack | None:
-    """The monster's attack on this player, or None when its record has no max hit."""
+def _armour_pieces(worn) -> list:
+    return [i for slot, i in worn.slots.items() if "weapon" not in slot and slot != "ammo" and i.armour > 0]
+
+
+def player_affinity(worn, style: str) -> float:
+    """The affinity of an attack in `style` against a gear.Loadout (None: the neutral 60)."""
+    pieces = _armour_pieces(worn) if worn is not None else []
+    total = sum(i.armour for i in pieces)
+    if not total or style not in STRONG_AGAINST:
+        return PLAYER_AFFINITY
+    return sum(i.armour * (70 if WEAK_TO.get(i.cls) == style else 50 if STRONG_AGAINST.get(i.cls) == style else 60)
+               for i in pieces) / total
+
+
+def tank_reduction(worn) -> float:
+    """The share of PvM damage a loadout's tank pieces take off."""
+    if worn is None:
+        return 0.0
+    out = 0.0
+    for slot, i in worn.slots.items():
+        if i.cls in STRONG_AGAINST or i.cls == "necromancy":
+            if i.armour > 0 and not i.bonus:
+                out += TANK_PIECE * i.tier if slot in TANK_SLOTS else TANK_SHIELD * i.tier if slot == "off-hand" else 0.0
+    return out
+
+
+def attack(player: PlayerState, monster: dict, armour: float = 0.0, worn=None) -> Attack | None:
+    """The monster's attack on this player (wearing the gear.Loadout `worn`, when given), or None when its record
+    has no max hit."""
     hits = {s: monster.get(f"{s}_max_hit") or 0 for s in ("melee", "ranged", "magic")}
     style = monster.get("primary_attack_style")
     if not hits.get(style):
@@ -173,8 +211,8 @@ def attack(player: PlayerState, monster: dict, armour: float = 0.0) -> Attack | 
         return None  # a figure that would kill in one hit is a mechanic to be avoided, not the attack to out-eat
     accuracy = monster.get(f"{style}_accuracy") or max(monster.get(f"{s}_accuracy") or 0 for s in hits)
     rating = armour + g(player.level("Defence"))
-    chance = min(1.0, PLAYER_AFFINITY / 100 * accuracy / max(1.0, rating)) if accuracy else 1.0
-    return Attack(style, float(max_hit), (monster.get("attack_rate") or 4) * TICK_SECONDS, chance)
+    chance = min(1.0, player_affinity(worn, style) / 100 * accuracy / max(1.0, rating)) if accuracy else 1.0
+    return Attack(style, float(max_hit) * (1 - tank_reduction(worn)), (monster.get("attack_rate") or 4) * TICK_SECONDS, chance)
 
 
 def soul_split_heal(hit: float) -> float:
@@ -244,10 +282,11 @@ def antisanguine(player: PlayerState) -> tuple[str, float, float, bool] | None:
 
 def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float = 0.0, armour: float = 0.0,
            bones: list[str] = (), style: str | None = None, ability_damage: float = 0.0, attackers: float = 1.0,
-           gap_seconds: float = 0.0, extra_drain: float = 0.0, extra_using: tuple[str, ...] = ()) -> list[Setup]:
+           gap_seconds: float = 0.0, extra_drain: float = 0.0, extra_using: tuple[str, ...] = (),
+           worn=None) -> list[Setup]:
     """Every combination of overhead prayer and aspect the player can use against this monster, fought in `style`
     with `attackers` of them hitting at once and `gap_seconds` between kills."""
-    atk = attack(player, monster, armour)
+    atk = attack(player, monster, armour, worn)
     if atk is None:
         return []
     prayer_level, magic = player.level("Prayer"), player.level("Magic")
@@ -273,7 +312,7 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     # A special with a known figure, a second, from each attacker; with and without the potion that blunts it.
     page = monster.get("page") or ""
     special = SPECIALS.get(page)
-    burst = special[0] / ((special[1] + 1) * atk.interval) if special else 0.0
+    burst = special[0] * (1 - tank_reduction(worn)) / ((special[1] + 1) * atk.interval) if special else 0.0
     ordinary = special[1] / (special[1] + 1) if special else 1.0  # the attacks the special doesn't replace
     # A hit at each death, a second of fighting: the kills an hour over the share of the hour spent fighting.
     death = DEATH_HITS.get(page)
@@ -375,12 +414,12 @@ class Upkeep:
 def upkeep(player: PlayerState, monster: dict, dps: float, kills_per_hour: float, armour: float = 0.0,
            bones: list[str] = (), style: str | None = None, ability_damage: float = 0.0, attackers: float = 1.0,
            gap_seconds: float = 0.0, extra_drain: float = 0.0, extra_doses: float = 0.0,
-           extra_using: tuple[str, ...] = ()) -> Upkeep | None:
+           extra_using: tuple[str, ...] = (), worn=None) -> Upkeep | None:
     """What keeping the fight going costs in backpack supplies and bank trips, with the setup needing the fewest;
     None when the monster's record gives nothing to work from. `extra_drain` (prayer points a second) and
     `extra_doses` (an hour) are a damage prayer and a combat potion in use (`extra_using` names them)."""
     options = setups(player, monster, dps, kills_per_hour, armour, bones, style, ability_damage, attackers, gap_seconds,
-                     extra_drain, extra_using)
+                     extra_drain, extra_using, worn)
     if not options:
         return None
     food, heal = best_food(player)

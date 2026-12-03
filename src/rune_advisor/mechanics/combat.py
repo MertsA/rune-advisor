@@ -500,7 +500,7 @@ def spot_upkeep(player: PlayerState, name: str, m: dict, style: str, d: float, k
     damage, accuracy, hit = target_bonus(loadout, m)
     dealt = ad * damage * buff.damage * hit_chance(acc * accuracy, m, style, hit)
     return sustain.upkeep(player, m, d, kph, loadout.armour, bones, style, dealt, attackers=aoe, gap_seconds=overhead,
-                          extra_drain=buff.drain, extra_doses=buff.doses, extra_using=buff.using)
+                          extra_drain=buff.drain, extra_doses=buff.doses, extra_using=buff.using, worn=loadout)
 
 
 def best_buffed(player: PlayerState, name: str, m: dict, style: str, overhead: float, aoe: float,

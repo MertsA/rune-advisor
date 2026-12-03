@@ -28,8 +28,8 @@ def _by_name(setups) -> dict[str, sustain.Setup]:
 def test_the_monsters_attack_from_its_record():
     atk = sustain.attack(_player(), MONSTER, armour=1000)
     assert atk.style == "melee" and atk.interval == pytest.approx(2.4) and atk.per_hit == 500
-    # 55% affinity x accuracy 1,000 / (armour 1,000 + the Defence 70 bonus).
-    assert atk.hit_chance == pytest.approx(0.55 * 1000 / (1000 + 70 ** 3 / 1250 + 4 * 70 + 40))
+    # 60% affinity (no armour class) x accuracy 1,000 / (armour 1,000 + the Defence 70 bonus).
+    assert atk.hit_chance == pytest.approx(0.60 * 1000 / (1000 + 70 ** 3 / 1250 + 4 * 70 + 40))
     assert sustain.attack(_player(), MONSTER, armour=0).hit_chance > atk.hit_chance  # more armour, fewer hits
     assert sustain.attack(_player(), {"life_points": 1}) is None
     # A listed hit of the player's whole life points is a mechanic, not something to out-eat.
@@ -213,3 +213,26 @@ def test_a_bogolin_hits_at_each_death_and_several_attack_at_once():
                 key=lambda s: s.damage)
     assert drunk.damage == pytest.approx(atk.per_second * 3.5 + 0.6 * dying)
     assert sustain.MAX_ATTACKERS == 4
+
+
+def test_armour_class_moves_the_monsters_hit_chance_and_tank_armour_its_damage():
+    """Melee armour is weak to magic (affinity 70) and strong against ranged (50); hybrid and Necromancy pieces are
+    60. Tank pieces (class armour without a damage bonus) take 0.02% a level off PvM damage, a shield 0.1%."""
+    from rune_advisor.gear import Loadout, _item
+    from rune_advisor.mechanics import sustain
+
+    power = Loadout("melee", {"torso": _item("Bandos chestplate")})
+    assert sustain.player_affinity(power, "magic") == 70 and sustain.player_affinity(power, "ranged") == 50
+    assert sustain.player_affinity(power, "melee") == 60 and sustain.player_affinity(power, "necromancy") == 60
+    assert sustain.player_affinity(None, "magic") == 60
+    assert sustain.tank_reduction(power) == 0
+    tank = Loadout("melee", {"torso": _item("Tetsu body")})
+    assert sustain.tank_reduction(tank) == pytest.approx(0.0002 * _item("Tetsu body").tier)
+
+    magic = {"life_points": 10_000, "attack_rate": 4, "magic_max_hit": 1000, "magic_accuracy": 1000,
+             "primary_attack_style": "magic"}
+    p = _player()
+    bare = sustain.attack(p, magic, armour=1000)
+    worn = sustain.attack(p, magic, armour=1000, worn=power)
+    assert worn.hit_chance == pytest.approx(bare.hit_chance * 70 / 60) and worn.max_hit == bare.max_hit
+    assert sustain.attack(p, magic, armour=1000, worn=tank).max_hit < bare.max_hit

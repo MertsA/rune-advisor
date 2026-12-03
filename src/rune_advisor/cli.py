@@ -1282,7 +1282,7 @@ def sustain_cmd(player: str, monster: str, hours: float = typer.Option(1.0, help
         raise typer.Exit(f"no combat record for {monster}")
     style, dps = combat.best_style(p, m)
     loadout = combat.fitted_loadout(p, style, m)
-    atk = sustain.attack(p, m, loadout.armour)
+    atk = sustain.attack(p, m, loadout.armour, loadout)
     console.print(f"[bold]{monster}[/bold]: your {style} deals {dps:,.0f} damage a second, ~{rate[0]:,.0f} kills/h (combat sim)")
     if atk is None:
         console.print("its record lists no attack to work from (or only one that would kill outright): no estimate")
@@ -1293,7 +1293,7 @@ def sustain_cmd(player: str, monster: str, hours: float = typer.Option(1.0, help
     table = Table("Setup", "Damage /h", "Healed /h", "Food needed /h", "Prayer potions /h")
     ad = combat.loadout_stats(p, loadout)[0]
     gap = combat.DEFAULT_OVERHEAD_SECONDS
-    for s in sorted(sustain.setups(p, m, dps, rate[0], loadout.armour, bones_dropped(monster), style, ad, gap_seconds=gap),
+    for s in sorted(sustain.setups(p, m, dps, rate[0], loadout.armour, bones_dropped(monster), style, ad, gap_seconds=gap, worn=loadout),
                     key=lambda s: (s.food + s.potions)):
         table.add_row(" + ".join(s.using) or "nothing", f"{s.damage * 3600:,.0f}", f"{s.healing * 3600:,.0f}",
                       f"{s.food * 3600:,.0f}", f"{s.potions * 3600:,.0f}")
