@@ -179,7 +179,9 @@ MAX_CHAIN = 12  # recipe steps followed through intermediate gear (Deathdealer t
 
 
 def _crafted_gains(ctx: Context) -> dict[str, tuple[str, float]]:
-    """{item: (style, gain)} for combat gear nobody drops but a recipe makes, that beats the owned loadout."""
+    """{item: (style, gain)} for combat gear a recipe makes that the player can wield now and that beats the owned
+    loadout: smithed and crafted gear whether or not something also drops it (an ironman's rune 2h sword is
+    smithed, not farmed), and gear made from drops."""
     from ..catalogue import catalogue
 
     p = ctx.player
@@ -188,11 +190,13 @@ def _crafted_gains(ctx: Context) -> dict[str, tuple[str, float]]:
     base = {s: damage_score(p, best_loadout(p, s)) for s in STYLES}
     out = {}
     for name in equipment()["items"]:
-        if name in owned or name not in made or sources_of(name):
+        if name in owned or name not in made:
             continue
         item = _item(name)
         if item is None or not (item.damage or item.bonus):
             continue
+        if any(p.level(s) < lvl for s, lvl in item.reqs.items()):
+            continue  # gear for later levels: offered once it can be wielded
         for style in ([item.cls] if item.cls in STYLES else STYLES if item.cls in ("hybrid", "all") else []):
             gain = damage_score(p, best_loadout(p, style, [item])) / base[style] - 1
             if gain >= MIN_GAIN and gain > out.get(name, ("", 0))[1]:
@@ -262,7 +266,7 @@ def _crafted(ctx: Context) -> list[Candidate]:
     p, out, cache = ctx.player, [], {}
     for name, (style, gain) in _crafted_gains(ctx).items():
         drops, other, levels, held, boostable = {}, {}, {}, dict(p.holdings), {}
-        if not _expand(ctx, name, 1, drops, other, levels, held, cache, boostable=boostable) or not drops:
+        if not _expand(ctx, name, 1, drops, other, levels, held, cache, boostable=boostable) or not (drops or other):
             continue
         hours, lines, unknowns = 0.0, [], []
         for m, n in drops.items():
@@ -288,7 +292,7 @@ def _crafted(ctx: Context) -> list[Candidate]:
             track="gear", title=f"craft {name} (+{gain:.0%} {style} damage)", value=round(100 * gain, 1), unit="% gain",
             cost_hours=round(hours, 2),
             details=[*lines, *(f"gather the other inputs: ~{gather_h:.1f}h" for _ in [0] if other), *plan.steps],
-            uncertain=bool(unknowns) or plan.uncertain, why=f"+{gain:.0%} {style} damage, crafted from drops"
+            uncertain=bool(unknowns) or plan.uncertain, why=f"+{gain:.0%} {style} damage, " + ("crafted from drops" if drops else "made from gathered materials")
             + (f"; faster kills save ~{saved:.1f}h of your remaining {style} training (cost {gross:.1f}h -> {hours:.1f}h)"
                if saved >= 0.05 else ""),
             skills=set(plan.skills), needs=plan.needs + [l.split(" (~")[0] for l in lines],
