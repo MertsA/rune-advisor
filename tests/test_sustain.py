@@ -257,7 +257,7 @@ def test_a_werewolfs_bleed_is_magic_damage_the_potion_blunts():
 def test_poison_is_taken_or_stopped_by_an_antipoison_or_the_totem():
     snake = {**MONSTER, "is_poisonous": True}
     took = sustain.poison_taken(snake)
-    assert took == pytest.approx(0.1 * MONSTER["melee_max_hit"] / 10) and sustain.poison_taken(MONSTER) == 0
+    assert took == pytest.approx(0.2 * MONSTER["melee_max_hit"] / 9.6) and sustain.poison_taken(MONSTER) == 0
     bare = sustain.setups(_player(), snake, 1000)
     plain = sustain.setups(_player(), MONSTER, 1000)[0].damage
     assert {round(s.damage - plain, 6) for s in bare} == {0.0, round(took, 6)}

@@ -123,10 +123,12 @@ ANTISANGUINE = (("Extreme antisanguine", 0.4, 12, 85, "Heralds of Crimson"),
 # every 3 ticks from its first hit until ~12 ticks after its last, the same at 1 stack as at 7; untouched by
 # Protect from Melee, halved by Deflect Magic, 40% off under a super antisanguine (which leaves its melee hits alone).
 BLEEDS = {"Sanguine werewolf": (265.0, 3, "magic", "antisanguine")}
-# A poisonous monster (the infobox's flag): the Poison page gives no figure per monster, only that poison strikes
-# every 10 seconds. ASSUMED: a tenth of its largest max hit each time. An antipoison's dose stops it for its
-# minutes (each potion's page); the anti-poison totem (Daemonheim Rewards, pocket slot) for good.
-POISON_SHARE, POISON_SECONDS = 0.10, 10.0
+# A poisonous monster (the infobox's flag): the Poison page gives no figure per monster. Measured once on the
+# beta (2026-12-03, run P1): an exiled kalphite marauder's poison (max hit 280) read 75 in COMBATV2_POISON_DAMAGE and
+# hit 41-69 (mean 55) every 16 ticks, 18 hits a poisoning, not fading over eight of them. ASSUMED for the rest: the
+# same share of the largest max hit, 0.2 a hit. An antipoison's dose stops it for its minutes (each potion's page);
+# the anti-poison totem (Daemonheim Rewards, pocket slot) for good.
+POISON_SHARE, POISON_SECONDS = 0.20, 9.6
 ANTIPOISONS = (("Antipoison++", 12), ("Super antipoison", 6), ("Antipoison", 3))
 ANTIPOISON_TOTEM = "Anti-poison totem"
 SUPPLY_SLOTS = 24  # assumption: backpack slots given to food and potions
@@ -414,7 +416,7 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
                 s.carried.append((cure[0], cure[1], cure[2]))
         elif poisoned:
             s.damage += poisoned
-            s.using.append(f"its poison taken (ASSUMED ~{poisoned * POISON_SECONDS:.0f} every {POISON_SECONDS:.0f} s)")
+            s.using.append(f"its poison taken (ASSUMED ~{poisoned * POISON_SECONDS:.0f} every {POISON_SECONDS:g} s)")
         if drunk:
             s.using.append(potion[0])
             s.doses, s.dose_item, s.dose_made = potion[2], potion[0], potion[3]
