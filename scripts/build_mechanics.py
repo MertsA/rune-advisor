@@ -129,6 +129,10 @@ def monsters(client: CachedClient) -> dict[str, dict]:
                 if w and w.lower() not in ("zero", "none", "nothing")]
         if weak:
             out[key]["weakness"] = weak
+        # Where it can be fought at all: "quest", "removed", "limited" (an event), "familiar", "minigame", "dungeoneering".
+        where = str(d.get("location_restriction") or "").lower()
+        if where in ("quest", "removed", "limited", "familiar", "minigame", "dungeoneering"):
+            out[key]["restriction"] = where
     return out
 
 

@@ -213,12 +213,31 @@ EXCLUDED_SOURCES = re.compile(r"Treasure Hunter|promotion|Christmas|Santa|Grotto
                               r"Choosedays|Frank's Free Chest", re.I)
 
 
+NO_FARMING = ("quest", "removed", "limited", "familiar")
+
+
+@cache
+def _no_farming() -> frozenset[str]:
+    from .mechanics import combat
+
+    by: dict[str, list] = {}
+    for m in combat._monsters().values():
+        by.setdefault(m["page"], []).append(m.get("restriction"))
+    return frozenset(page for page, where in by.items() if all(w in NO_FARMING for w in where))
+
+
+def cannot_farm(source: str) -> bool:
+    """A monster the wiki's infobox places only in a quest, a past event or removed content, or a familiar (every
+    version of its page): its drops are not something to go and get (Caitlin's staff, a Snow Fremennik's snowball)."""
+    return source in _no_farming()
+
+
 def assumed_rate(player: PlayerState, source: str, style: tuple[str, float],
                  levels: bool = True) -> tuple[float, str, float, str] | None:
     """(per hour, skill, xp/h, why) for a drop source with no kill or catch rate: a flagged estimate (ASSUMED_RATES),
     or None where no play gets it (EXCLUDED_SOURCES, free-to-play, and with `levels` a Slayer or guide level the
     player lacks; levels=False rates it as if met: the caller costs `level_needs`)."""
-    if EXCLUDED_SOURCES.search(source) or source in KEY_CHESTS:
+    if EXCLUDED_SOURCES.search(source) or source in KEY_CHESTS or cannot_farm(source):
         return None
     skill = style[0]
     if source.endswith(" (pickpocket)"):
@@ -314,7 +333,7 @@ def estimated_kills_per_hour(player: PlayerState, monster: str, style: tuple[str
         # A boss whose loot the wiki tables per mode ("Zemouregal & Vorkath loot (normal)"): the normal mode's
         # table at the boss's own rate; story and hard modes aren't separate rates here.
         return estimated_kills_per_hour(player, loot.group(1), style, levels) if loot.group(2) == "normal" else None
-    if monster in WAVE_FINALES:
+    if monster in WAVE_FINALES or cannot_farm(monster):
         return None
     m = tables()["monsters"].get(monster)
     if monster in bosses():

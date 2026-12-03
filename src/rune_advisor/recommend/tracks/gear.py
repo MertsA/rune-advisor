@@ -27,11 +27,13 @@ Value points = % gained. Non-ironmen would buy these, so the track is ironman-on
 
 from __future__ import annotations
 
+import re
+
 import dataclasses
 from itertools import combinations
 
 from ... import sim
-from ...drops import TASK_ONLY_DROPS, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, BOSS_OVERHEAD_SECONDS
+from ...drops import TASK_ONLY_DROPS, cannot_farm, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, BOSS_OVERHEAD_SECONDS
 from ...gear import STYLES, _item, best_loadout, damage_score, equipment, owned_equipment
 from .. import gathering
 from ..base import HIGH_ALCH_SECONDS, Candidate, Context, drop_coins_per_kill
@@ -102,6 +104,8 @@ def _tool_gains(ctx: Context) -> dict[str, tuple[str, float]]:
 
 def _kill_rate(ctx: Context, monster: str) -> tuple[float, str, bool] | None:
     """(kills/h, how, group content?) for a drop source."""
+    if cannot_farm(monster):
+        return None
     boss = boss_kills_per_hour(ctx.player, monster)
     if boss:
         how = f"{boss.kills_per_hour:.0f} kills/h ({boss.guide.removeprefix('Money making guide/')}"
@@ -329,6 +333,25 @@ def _bought_gains(ctx: Context) -> dict[str, tuple[str, float]]:
     return {n: out[n] for n in best.values()}
 
 
+# Shops behind a quest (the shop tables carry no access rule): the seller, the quest that opens it.
+SHOP_QUESTS = {"Culinaromancer's Chest": "Recipe for Disaster"}
+
+
+def _shop_quest(ctx: Context, name: str) -> Plan | None:
+    """The quest a shop selling `name` needs, as a plan (None: no gate known, or done)."""
+    from ..gathering import tables_shops
+
+    for seller, *_ in tables_shops().get(name, []):
+        quest = SHOP_QUESTS.get(seller)
+        if quest and (q := ctx.player.quests.get(quest)) is not None and not q.done:
+            plan = quest_plan(ctx, quest)
+            plan.unknowns.append(f"{seller} opens a tier at a time with {quest}'s subquests: costed as the whole quest")
+            return plan
+        if quest and quest not in ctx.player.quests:
+            return Plan(unknowns=[f"{seller} needs {quest} (not in the export: uncosted)"], uncertain=True)
+    return None
+
+
 def _bought(ctx: Context) -> list[Candidate]:
     """Shop gear that beats the owned loadout: its price from the balance the player holds (reward currencies are the
     gatherer's stock: player.sync_currency_inventory), the rest earned, plus the levels to wear it."""
@@ -338,6 +361,8 @@ def _bought(ctx: Context) -> list[Candidate]:
         if g.short:
             continue
         unlocks = _unlocks(ctx, "", [name])
+        if (gate := _shop_quest(ctx, name)) is not None:
+            unlocks.add(gate)
         gross = g.hours + g.coins / gathering.COINS_PER_HOUR + unlocks.hours
         saved = upgrade_hours_saved(ctx, style, gain)
         hours = max(MIN_REWARD_SHARE * gross, gross - saved)
@@ -527,6 +552,37 @@ def _target_weapons(ctx: Context) -> list[Candidate]:
     return out
 
 
+_OFFER = re.compile(r"^(?:Farm .+? for|craft|buy) (.+) \(\+[\d,]+% (.+)\)$")
+
+
+def _competes(c: Candidate) -> tuple[str, frozenset[str]] | None:
+    """(what it improves, the slots it fills) of a farm / craft / buy offer; hands count as one slot. None for the
+    other kinds of entry (wanted items, a weapon for one target), which stand on their own."""
+    m = _OFFER.match(c.title)
+    if not m:
+        return None
+    slots = set()
+    for name in m[1].split(", "):
+        slot = (_item(name).slot if _item(name) else "") or name
+        slots.add("hands" if "weapon" in slot or slot == "off-hand" else slot)
+    return m[2], frozenset(slots)
+
+
+def undominated(cands: list[Candidate]) -> list[Candidate]:
+    """Offers left once each one beaten on both counts is gone: another for the same style, filling every slot it
+    fills, gives at least the gain for at most the hours (an iron javelin from hobgoblins next to a rune crossbow to make)."""
+    keys = [_competes(c) for c in cands]
+    out = []
+    for c, k in zip(cands, keys):
+        beaten = k is not None and any(
+            o is not c and ok is not None and ok[0] == k[0] and ok[1] >= k[1]
+            and o.value >= c.value and o.cost_hours <= c.cost_hours and (o.value, -o.cost_hours) != (c.value, -c.cost_hours)
+            for o, ok in zip(cands, keys))
+        if not beaten:
+            out.append(c)
+    return out
+
+
 class _Gear:
     name = "gear"
     description = "Ironman gear/tool upgrades from drops (Bandos, Subjugation, dragon pickaxe...): % damage or speed vs hours"
@@ -610,7 +666,7 @@ class _Gear:
             key = c.title.split(" for ", 1)[1] if c.title.startswith("Farm ") else c.title
             if key not in best or c.cost_hours < best[key].cost_hours:
                 best[key] = c
-        return list(best.values())
+        return undominated(list(best.values()))
 
 
 GearTrack = _Gear()

@@ -5211,3 +5211,20 @@ def test_a_row_at_a_slayer_gated_monster_is_held_to_its_slayer_level():
     assert ranged["level_min"] == 90 and ranged["requirements"] == "115 Slayer"
     plain = {"skill": "Slayer", "method": "Cows", "level_min": 1, "drop_sources": ["Cow"]}
     assert slayer_gated(plain) is plain
+
+
+def test_gear_offers_beaten_on_gain_and_hours_for_the_same_slot_are_dropped():
+    from rune_advisor.recommend.base import Candidate
+    from rune_advisor.recommend.tracks.gear import undominated
+
+    def c(title, gain, hours):
+        return Candidate(track="gear", title=title, value=gain, cost_hours=hours)
+
+    bow = c("craft Rune crossbow (+1,042% ranged damage)", 1042, 0.1)
+    javelin = c("Farm Hobgoblin (elite) for Iron javelin (+100% ranged damage)", 100, 0.2)
+    better_later = c("Farm Kree'arra for Armadyl crossbow (+2,000% ranged damage)", 2000, 30)
+    body = c("craft Spined body (+12% ranged damage)", 12, 0.5)  # another slot: not a rival
+    sword = c("craft Rune dagger + 3 (+769% melee damage)", 769, 0.3)  # another style
+    wanted = c("get Deathdealer hood (wanted)", 0, 5)
+    kept = undominated([bow, javelin, better_later, body, sword, wanted])
+    assert javelin not in kept and kept == [bow, better_later, body, sword, wanted]
