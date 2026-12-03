@@ -16,6 +16,10 @@ which then decays like any other. So a stew is costed in attempts: stews eaten u
 each stretch of minutes that roll lasts, each stew a cooked stew and three doses of spice the player's cat has to win
 from hell-rats. A minute's work (one item crafted, one potion mixed a few levels early) comes out cheap; anything
 longer costs more than training, which is the point. The lobby trick that holds a boost isn't assumed.
+Two things make it worse than a potion (the user, 2026-12-03, from using it): a stew adds its roll to the lower of
+the current and the real level, so after a negative roll the skill has to come back first (a dose of a restore
+potion, else a minute a level); and these boosts fall on the server's minute, not a minute after eating, so the
+time spent eating stews until one rolls well comes out of the first minute of the boost.
 Potions are costed per dose: banked doses first, else the gatherer's cost of making them. The banner needs
 `banner = "<god>"` under [players.<name>.boosts] in overrides.toml. Invisible boosts (familiars, crystal saws)
 aren't modelled yet.
@@ -77,6 +81,11 @@ SPICE_SKILLS = {
 }
 STEW_ODDS = {False: {1: 1 / 12, 2: 1 / 12, 3: 1 / 12, 4: 1 / 12, 5: 1 / 12},
              True: {2: 0.125, 3: 0.125, 4: 0.125, 5: 0.125, 6: 0.25}}
+# A negative roll (-1 to -5, equally likely): its chance, and the levels to win back on average.
+STEW_NEGATIVE = {False: 5 / 12, True: 5 / 24}
+STEW_NEGATIVE_LEVELS = 3.0
+RESTORES = ("Super restore", "Restore potion")  # a dose brings a lowered skill back at once
+RESTORE_SECONDS = 3.0
 STEW_MAKING_QUEST = "Recipe for Disaster: Freeing Evil Dave"
 STEW_ODDS_QUEST = "Evil Dave's Big Day Out"
 STEW_SPICE_DOSES = 3
@@ -90,13 +99,15 @@ STEW_SECONDS = 6  # season a stew three times and eat it (assumed)
 
 def stew_odds(player: PlayerState, gap: int) -> tuple[float, float]:
     """(chance one three-dose stew boosts by `gap` or more, minutes such a roll then stays at or above the gap on
-    average: a level a minute)."""
+    average). The boost drops a level at each turn of the server's minute: eaten from the start of one, the stews
+    it takes to roll well (STEW_SECONDS each) come out of the first."""
     q = player.quests.get(STEW_ODDS_QUEST)
     odds = STEW_ODDS[bool(q and q.done)]
     chance = sum(p for b, p in odds.items() if b >= gap)
     if chance <= 0:
         return 0.0, 0.0
-    return chance, sum(p * (b - gap + 1) for b, p in odds.items() if b >= gap) / chance
+    first = max(0.1, 1 - STEW_SECONDS / chance / 60)  # what is left of the minute the good roll lands in
+    return chance, sum(p * (b - gap + first) for b, p in odds.items() if b >= gap) / chance
 
 
 @dataclass
@@ -157,12 +168,21 @@ def stew_plan(gatherer: Gatherer, skill: str, level: int, work_hours: float) -> 
         if src is None or src.unlock:
             return None
         make_hours = to_make * src.cost_per_unit
-    hours = stews * STEW_SECONDS / 3600 + spice_hours + make_hours
+    # Bad rolls: the skill comes back with a restore dose where the bank has them, else by waiting.
+    q = p.quests.get(STEW_ODDS_QUEST)
+    bad = stews * STEW_NEGATIVE[bool(q and q.done)]
+    restores = sum(n * int(m[2]) for item, n in p.holdings.items() if (m := _DOSE.match(item)) and m[1] in RESTORES)
+    waited = max(0.0, bad - restores)
+    recover_hours = (min(bad, restores) * RESTORE_SECONDS + waited * STEW_NEGATIVE_LEVELS * 60) / 3600
+    recover = (f"; ~{bad:.0f} bad roll{'s' if round(bad) != 1 else ''} lower the skill: "
+               + ("a restore dose each" if not waited else f"~{waited * STEW_NEGATIVE_LEVELS:.0f} min waiting it back, "
+                  "or restore potions")) if bad >= 0.5 else ""
+    hours = stews * STEW_SECONDS / 3600 + spice_hours + make_hours + recover_hours
     spice = (f"{spice_short:,} doses of {colour.lower()} spice from hell-rats, ~{spice_hours:.1f}h with your cat "
              f"(ASSUMED rate: {HELL_RAT_KILLS_PER_HOUR} kills/h)") if spice_short else f"{colour.lower()} spice held"
     return BoostPlan("Spicy stew", level, stews, "Stew", 0, hours, 0.0,
                      [f"boost {skill} by {gap} or more with spicy stews: a {chance:.0%} roll a stew, ~{minutes:.1f} min "
-                      f"a good roll, so ~{stews:,} stew{'s' if stews != 1 else ''} ({spice})"],
+                      f"a good roll, so ~{stews:,} stew{'s' if stews != 1 else ''} ({spice}{recover})"],
                      {"Stew": to_make} if to_make else {}, make_hours)
 
 

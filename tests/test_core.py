@@ -2308,19 +2308,25 @@ def test_spicy_stew_is_costed_in_attempts(monkeypatch):
     g = Gatherer(Context(player=p, cost=CostModel.default(player=p, use_wiki=False)))
     assert lb.stew_plan(g, "Herblore", 95, 1 / 60) is None  # stews are made after Freeing Evil Dave
     p.quests = {lb.STEW_MAKING_QUEST: done(lb.STEW_MAKING_QUEST)}
-    assert lb.stew_odds(p, 5) == (pytest.approx(1 / 12), 1.0) and lb.stew_odds(p, 6) == (0.0, 0.0)
+    # The stews eaten before one rolls well come out of the boost's first minute (72 s at 1 in 12: the floor).
+    assert lb.stew_odds(p, 5) == (pytest.approx(1 / 12), pytest.approx(0.1)) and lb.stew_odds(p, 6) == (0.0, 0.0)
     before = lb.plan_boost(g, "Herblore", 95, 1 / 60)
-    assert before.boost == "Spicy stew" and before.doses == 12  # a 1 in 12 roll
+    assert before.boost == "Spicy stew" and before.doses == 120  # a 1 in 12 roll, a tenth of a minute each
+    assert "bad rolls" in before.steps[0]  # 5 in 12 lower the skill: waited back, with no restore potion held
     assert lb.stew_plan(g, "Herblore", 96, 1 / 60) is None  # +6 needs Evil Dave's Big Day Out
     assert lb.stew_plan(g, "Summoning", 92, 1 / 60) is None  # no spice moves Summoning
     p.quests[lb.STEW_ODDS_QUEST] = done(lb.STEW_ODDS_QUEST)
     chance, minutes = lb.stew_odds(p, 5)
-    assert chance == pytest.approx(0.375) and minutes == pytest.approx((0.125 * 1 + 0.25 * 2) / 0.375)
+    first = 1 - lb.STEW_SECONDS / 0.375 / 60
+    assert chance == pytest.approx(0.375) and minutes == pytest.approx((0.125 * first + 0.25 * (1 + first)) / 0.375)
+    p.inventories["BANK"]["Super restore (4)"] = 5
     quick = lb.plan_boost(g, "Herblore", 95, 1 / 60)
     assert quick.doses == 3 and quick.hours < before.hours  # the 12 held doses of spice cover three stews
-    assert quick.hours == pytest.approx(3 * lb.STEW_SECONDS / 3600)
-    long = lb.plan_boost(g, "Herblore", 96, 1.0)  # an hour at +6: 60 good rolls at 1 in 4
-    assert long.doses == 240 and long.hours > 20
+    assert quick.hours == pytest.approx((3 * lb.STEW_SECONDS + 3 * 5 / 24 * lb.RESTORE_SECONDS) / 3600)
+    del p.inventories["BANK"]["Super restore (4)"]
+    assert lb.plan_boost(g, "Herblore", 95, 1 / 60).hours > quick.hours + 0.02  # waiting a bad roll back instead
+    long = lb.plan_boost(g, "Herblore", 96, 1.0)  # an hour at +6: 0.6 min a good roll at 1 in 4
+    assert long.doses == 400 and long.hours > 20
 
 
 def test_boostable_gates_boost_others_train(monkeypatch):
