@@ -299,3 +299,15 @@ def test_weapon_passives_count_against_their_targets_and_poison_needs_a_target_t
     assert combat.weapon_poison(_player(), demon) is None
     assert combat.fitted_dps(poisoner, "melee", demon, buff=buff) > combat.fitted_dps(poisoner, "melee", demon)
     assert len(combat.buffs(poisoner, "melee", demon)) == 2 * len(combat.buffs(poisoner, "melee", {**demon, "susceptible_to_poison": False}))
+
+
+def test_a_vampyre_is_only_harmed_by_blisterwood_or_the_sunspear():
+    from rune_advisor.gear import Loadout, _item
+    from rune_advisor.mechanics import combat
+
+    vyre = {"life_points": 10_000, "armour": 1000, "defence_level": 70, "susceptible_to": ["blisterwood"]}
+    assert combat.target_bonus(Loadout("melee", {"2h weapon": _item("Noxious scythe")}), vyre)[0] == 0
+    assert combat.target_bonus(Loadout("melee", {"2h weapon": _item("Sunspear (melee)")}), vyre)[0] == 1
+    p = _player(bank={"Noxious scythe": 1, "Sunspear (melee)": 1}, Attack=90, Strength=90)
+    assert combat.fitted_loadout(p, "melee", vyre).slots["2h weapon"].name == "Sunspear (melee)"
+    assert combat.fitted_dps(_player(bank={"Noxious scythe": 1}, Attack=90, Strength=90), "melee", vyre) == 0

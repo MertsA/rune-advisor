@@ -139,6 +139,13 @@ WEAPON_BONUS: dict[str, tuple[str, float, float]] = {
 # 2 x the demon's Defence) / 100), held between base and base + 0.99, and a hit chance buff.
 DEMON_BLADES = {"Silverlight": (1.25, 0.25), "Silverlight (dyed)": (1.25, 0.25), "Darklight": (1.50, 0.35)}
 DEMON_TAG = "demon slayer"
+# Targets only some weapons can harm at all (the user: vampyres are "only susceptible to" blisterwood, not weaker
+# to it): the tag, and what a striking weapon's name must hold. Any other weapon deals nothing.
+ONLY_HARMED_BY = {"blisterwood": ("blisterwood", "sunspear", "ivandis flail")}
+
+
+def can_harm(name: str, tag: str) -> bool:
+    return any(k in name.lower() for k in ONLY_HARMED_BY[tag])
 
 
 # Havensilver weapons (greatsword, halberd, longswords, bolts, at any upgrade) against sanguine creatures, from the
@@ -162,6 +169,9 @@ def item_bonus(name: str) -> tuple[str, float, float, float] | None:
         return (*b, 0.0)
     if w := WEAPON_BONUS.get(name):
         return w[0], w[1], 0.0, w[2]
+    for tag in ONLY_HARMED_BY:
+        if can_harm(name, tag):
+            return tag, 0.0, 0.0, 0.0
     if name in DEMON_BLADES:  # the damage depends on the fight: target_bonus works it out
         return DEMON_TAG, DEMON_BLADES[name][0] - 1, 0.0, DEMON_BLADES[name][1]
     return None
@@ -192,6 +202,9 @@ def target_bonus(loadout, monster: dict | None, player: PlayerState | None = Non
         damage *= 1 + extra
         accuracy *= 1 + b[2]
         hit += b[3]
+    for tag in ONLY_HARMED_BY:
+        if tag in tags and not any(can_harm(i.name, tag) for slot, i in loadout.slots.items() if slot in STRIKING_SLOTS):
+            damage = 0.0
     return damage, accuracy, hit
 
 
