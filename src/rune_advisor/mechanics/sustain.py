@@ -201,7 +201,7 @@ def style_heals(player: PlayerState, style: str | None, ability_damage: float, k
 
 def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float = 0.0, armour: float = 0.0,
            bones: list[str] = (), style: str | None = None, ability_damage: float = 0.0, attackers: float = 1.0,
-           gap_seconds: float = 0.0) -> list[Setup]:
+           gap_seconds: float = 0.0, extra_drain: float = 0.0, extra_using: tuple[str, ...] = ()) -> list[Setup]:
     """Every combination of overhead prayer and aspect the player can use against this monster, fought in `style`
     with `attackers` of them hitting at once and `gap_seconds` between kills."""
     atk = attack(player, monster, armour)
@@ -229,8 +229,9 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     out = []
     for overhead, aspect in product(overheads, aspects):
         attackers = min(MAX_ATTACKERS, max(1.0, attackers))
-        s = Setup(healing=regen + sum(h for _, h in own) + regenerate, damage=atk.per_second * attackers)
-        s.using += [name for name, _ in own] + (["Regenerate between kills"] if regenerate else [])
+        s = Setup(healing=regen + sum(h for _, h in own) + regenerate, damage=atk.per_second * attackers,
+                  drain=extra_drain)  # a damage prayer on beside the overhead (combat.Buff)
+        s.using += [*extra_using] + [name for name, _ in own] + (["Regenerate between kills"] if regenerate else [])
         landed = atk.per_hit
         if overhead == "protect":
             blocked = PROTECT_REDUCTION
@@ -306,10 +307,13 @@ class Upkeep:
 
 def upkeep(player: PlayerState, monster: dict, dps: float, kills_per_hour: float, armour: float = 0.0,
            bones: list[str] = (), style: str | None = None, ability_damage: float = 0.0, attackers: float = 1.0,
-           gap_seconds: float = 0.0) -> Upkeep | None:
+           gap_seconds: float = 0.0, extra_drain: float = 0.0, extra_doses: float = 0.0,
+           extra_using: tuple[str, ...] = ()) -> Upkeep | None:
     """What keeping the fight going costs in backpack supplies and bank trips, with the setup needing the fewest;
-    None when the monster's record gives nothing to work from."""
-    options = setups(player, monster, dps, kills_per_hour, armour, bones, style, ability_damage, attackers, gap_seconds)
+    None when the monster's record gives nothing to work from. `extra_drain` (prayer points a second) and
+    `extra_doses` (an hour) are a damage prayer and a combat potion in use (`extra_using` names them)."""
+    options = setups(player, monster, dps, kills_per_hour, armour, bones, style, ability_damage, attackers, gap_seconds,
+                     extra_drain, extra_using)
     if not options:
         return None
     food, heal = best_food(player)
@@ -323,7 +327,7 @@ def upkeep(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
 
     best = min(options, key=lambda s: sum(slots(s)))
     foods, pots = slots(best)
-    trips = (foods + pots) / SUPPLY_SLOTS
+    trips = (foods + pots + extra_doses * fighting / 4) / SUPPLY_SLOTS  # the combat potion rides in the same backpack
     making = 0.0
     if player.ironman:
         # The bank's own food and potions come first: nothing is made while they last STOCK_HOURS.

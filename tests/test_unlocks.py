@@ -203,3 +203,52 @@ def test_a_melee_row_is_rated_in_the_melee_loadout():
                     Necromancy=99, **melee)
     rates = lambda p: {r["method"]: r["xp_per_hour"] for r in combat.method_rows(p) if r["skill"] == "Melee"}  # noqa: E731
     assert rates(weak) and rates(mixed) == rates(weak)
+
+
+def test_damage_prayers_and_potions_are_buffs_a_fight_may_use():
+    """The strongest damage prayer the player has unlocked, and a combat potion held in quantity or listed, raise
+    the damage; the prayer costs prayer points and the potion backpack slots, which the upkeep counts."""
+    from rune_advisor.mechanics import combat, sustain
+
+    levels = dict(Attack=90, Strength=90, Defence=90, Constitution=90)
+    weapon = {"Noxious scythe": 1}
+    low = _player(bank=weapon, Prayer=40, **levels)
+    assert combat.damage_prayer(low, "melee").using == ("Ultimate Strength",)
+    assert combat.damage_prayer(low, "necromancy") is None  # Decay comes with Necromancy!
+
+    mid = _player(bank=weapon, Prayer=99, **levels)
+    assert combat.damage_prayer(mid, "melee").using == ("Ultimate Strength",)  # Piety and the curses are locked
+    waves = unlocks.grant(mid, unlocks.BY_KEY["knight_waves"])
+    piety = combat.damage_prayer(waves, "melee")
+    assert piety.using == ("Piety",) and piety.damage == 1.08 and piety.drain == pytest.approx(200 / 60)
+    cursed = unlocks.grant(mid, unlocks.BY_KEY["curses"])
+    assert combat.damage_prayer(cursed, "melee").using == ("Turmoil",)
+    cursed.boosts = {"praesul": ["Malevolence"]}
+    assert combat.damage_prayer(cursed, "melee").using == ("Malevolence",)
+    assert combat.damage_prayer(cursed, "ranged").using == ("Anguish",)  # only the codex pages read
+    # A what-if grants the Prayer level the unlock needs, since the cost has it.
+    assert unlocks.grant(low, unlocks.BY_KEY["curses"]).level("Prayer") == 95
+
+    target = combat.REFERENCE
+    plain = combat.fitted_dps(mid, "melee", target)
+    assert combat.fitted_dps(cursed, "melee", target, buff=combat.damage_prayer(waves, "melee")) > plain * 1.07
+
+    # Potions: a few doses in the bank are not a way of training; a stock or a listing is.
+    few = _player(bank={**weapon, "Overload (4)": 2}, Prayer=40, **levels)
+    assert combat.combat_potion(few, "melee") is None
+    stocked = _player(bank={**weapon, "Overload (4)": 100}, Prayer=40, **levels)
+    potion = combat.combat_potion(stocked, "melee")
+    assert potion.using == ("Overload",) and potion.boost("Strength") == 16 and potion.doses == 10
+    few.boosts = {"combat_potions": ["Overload"]}
+    assert combat.combat_potion(few, "melee").using == ("Overload",)
+    assert combat.fitted_dps(stocked, "melee", target, buff=potion) > combat.fitted_dps(stocked, "melee", target)
+    assert len(combat.buffs(stocked, "melee")) == 4 and combat.buffs(stocked, "melee")[0] is combat.NO_BUFF
+
+    # Upkeep: the prayer's drain is prayer potions to carry, the combat potion slots of its own.
+    m = combat.monster("Sanguine bogolin")
+    d = combat.fitted_dps(low, "melee", m)
+    base = sustain.upkeep(low, m, d, 100)
+    prayed = sustain.upkeep(low, m, d, 100, extra_drain=100 / 60, extra_using=("Ultimate Strength",))
+    drunk = sustain.upkeep(low, m, d, 100, extra_doses=10)
+    assert prayed.trips > base.trips and "Ultimate Strength" in prayed.setup.using
+    assert drunk.trips > base.trips

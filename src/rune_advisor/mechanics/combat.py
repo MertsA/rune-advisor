@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 from functools import cache
 
 from ..models import PlayerState
@@ -141,16 +142,138 @@ def target_bonus(loadout, monster: dict | None) -> tuple[float, float, float]:
     return damage, accuracy, hit
 
 
-def loadout_stats(player: PlayerState, loadout) -> tuple[float, float]:
-    """(ability damage, accuracy) of a gear.Loadout for the player."""
+# Damage prayers and curses (each prayer's wiki page): (name, style, Prayer level, damage, levels added for
+# accuracy, prayer points a minute, what unlocks it). One is on at a time, beside the overhead prayer. The curses'
+# drains on the enemy aren't modelled.
+KNIGHT_WAVES = "Pious Prayers"  # the achievement testing the Knight Waves' eight waves (Chivalry, Piety, Rigour, Augury)
+CURSES_QUEST = "The Temple at Senntisten"
+NECROMANCY_QUEST = "Necromancy!"
+DAMAGE_PRAYERS = (
+    ("Burst of Strength", "melee", 4, 0.02, 0, 10, None), ("Superhuman Strength", "melee", 13, 0.04, 0, 40, None),
+    ("Ultimate Strength", "melee", 31, 0.06, 0, 100, None), ("Chivalry", "melee", 60, 0.07, 7, 150, "knight waves"),
+    ("Piety", "melee", 70, 0.08, 8, 200, "knight waves"),
+    ("Unstoppable Force", "ranged", 8, 0.02, 0, 10, None), ("Unrelenting Force", "ranged", 26, 0.04, 0, 40, None),
+    ("Overpowering Force", "ranged", 44, 0.06, 0, 100, None), ("Rigour", "ranged", 70, 0.08, 8, 200, "knight waves"),
+    ("Super Charge", "magic", 27, 0.04, 0, 50, None), ("Overcharge", "magic", 45, 0.06, 0, 100, None),
+    ("Augury", "magic", 70, 0.08, 8, 200, "knight waves"),
+    ("Decay", "necromancy", 10, 0.02, 0, 10, "necromancy"),
+    ("Accelerated Decay", "necromancy", 46, 0.06, 0, 100, "necromancy"),
+    ("Sanctity", "necromancy", 70, 0.08, 8, 200, "sanctity"),
+    ("Turmoil", "melee", 95, 0.10, 10, 300, "curses"), ("Anguish", "ranged", 95, 0.10, 10, 300, "curses"),
+    ("Torment", "magic", 95, 0.10, 10, 300, "curses"), ("Sorrow", "necromancy", 95, 0.10, 10, 300, "curses"),
+    ("Malevolence", "melee", 99, 0.12, 12, 400, "codex"), ("Desolation", "ranged", 99, 0.12, 12, 400, "codex"),
+    ("Affliction", "magic", 99, 0.12, 12, 400, "codex"), ("Ruination", "necromancy", 99, 0.12, 12, 400, "codex"),
+)
+OVERLOAD_MINUTES = 6  # a dose of a boost that holds (overloads)
+POTION_STOCK_HOURS = 20.0  # a held potion counts while the bank covers this many hours of fighting (as sustain's food)
+
+
+@dataclass(frozen=True)
+class Buff:
+    """What is switched on or drunk for a fight beside the gear: a damage prayer and a combat potion."""
+    using: tuple[str, ...] = ()
+    damage: float = 1.0  # the prayer's multiplier
+    accuracy_levels: int = 0  # levels the prayer adds for accuracy
+    levels: tuple[tuple[str, int], ...] = ()  # (skill, levels) a potion adds, averaged over a dose
+    drain: float = 0.0  # prayer points a second
+    doses: float = 0.0  # potion doses an hour
+
+    def boost(self, skill: str) -> int:
+        return dict(self.levels).get(skill, 0)
+
+
+NO_BUFF = Buff()
+
+
+def _unlocked(player: PlayerState, needs: str | None) -> bool:
+    def quest(title):
+        q = player.quests.get(title)
+        return bool(q and q.done)
+
+    if needs is None:
+        return True
+    if needs == "knight waves":
+        a = player.achievements.get(KNIGHT_WAVES)
+        return bool(a and a.completed)
+    if needs == "curses":
+        return quest(CURSES_QUEST)
+    if needs == "necromancy":
+        return quest(NECROMANCY_QUEST)
+    if needs == "sanctity":  # from Selene after the Knight Waves, at Necromancy 60
+        return quest(NECROMANCY_QUEST) and _unlocked(player, "knight waves") and player.level("Necromancy") >= 60
+    return False
+
+
+def damage_prayer(player: PlayerState, style: str) -> Buff | None:
+    """The strongest damage prayer or curse the player can switch on for a style. The Praesul codex's curses aren't
+    in the export: `praesul = ["Ruination", ...]` under the player's boosts lists the ones read."""
+    level = player.level("Prayer")
+    read = set((getattr(player, "boosts", None) or {}).get("praesul") or ())
+    usable = [r for r in DAMAGE_PRAYERS if r[1] == style and level >= r[2]
+              and (r[0] in read and _unlocked(player, "curses") if r[6] == "codex" else _unlocked(player, r[6]))]
+    if not usable:
+        return None
+    name, _style, _lvl, damage, levels, drain, _needs = max(usable, key=lambda r: r[3])
+    return Buff((name,), 1 + damage, levels, drain=drain / 60)
+
+
+def combat_potion(player: PlayerState, style: str) -> Buff | None:
+    """The best combat potion the player has for a style (data/boosts.json: the levels it adds to the style's
+    skills): one named in `combat_potions = [...]` under the player's boosts, or one the bank holds
+    POTION_STOCK_HOURS' doses of. A boost that decays is drunk again once gone, so it counts at half; one that
+    holds (overloads) in full, a dose per OVERLOAD_MINUTES. Making potions for the purpose is the planner's what-if
+    (tracks/unlocks), not assumed here."""
+    from ..level_boosts import _DOSE, boosted, boosts
+
+    skills = {DAMAGE_SKILL[style], ACCURACY_SKILL[style]}
+    listed = set((getattr(player, "boosts", None) or {}).get("combat_potions") or ())
+    held: dict[str, int] = {}
+    for item, n in player.holdings.items():
+        if m := _DOSE.match(item):
+            held[m[1]] = held.get(m[1], 0) + n * int(m[2])
+    best = None
+    for b in boosts():
+        if not skills & set(b["skills"]) or b.get("daily_minutes") or b.get("xp_per_level"):
+            continue
+        gains, top = [], 0
+        for s in sorted(skills & set(b["skills"])):
+            full = boosted(player.level(s), b) - player.level(s)
+            top = max(top, full)
+            gains.append((s, full if b["static"] else full // 2))
+        if top <= 0:
+            continue
+        doses = 60 / (b.get("minutes", OVERLOAD_MINUTES) if b["static"] else top + 1)
+        if b["name"] not in listed and b["label"] not in listed and held.get(b["name"], 0) < doses * POTION_STOCK_HOURS:
+            continue
+        rank = (sum(v for _, v in gains), -doses)
+        if best is None or rank > best[0]:
+            best = (rank, Buff((b["label"],), levels=tuple(gains), doses=doses))
+    return best[1] if best else None
+
+
+def buffs(player: PlayerState, style: str) -> list[Buff]:
+    """Every way to fight in a style: nothing, the damage prayer, the potion, both. The caller keeps the one that
+    pays once the prayer points and backpack slots it takes are counted (sustain.upkeep)."""
+    out = [NO_BUFF]
+    prayer, potion = damage_prayer(player, style), combat_potion(player, style)
+    out += [b for b in (prayer, potion) if b]
+    if prayer and potion:
+        out.append(Buff(prayer.using + potion.using, prayer.damage, prayer.accuracy_levels, potion.levels,
+                        prayer.drain, potion.doses))
+    return out
+
+
+def loadout_stats(player: PlayerState, loadout, buff: Buff = NO_BUFF) -> tuple[float, float]:
+    """(ability damage, accuracy) of a gear.Loadout for the player, with a buff's levels (not its damage)."""
     style = loadout.style
     slots = loadout.slots
     # Ammunition caps the weapon firing it at its own tier (Havensilver bolts +2 make any crossbow tier 60).
     cap = slots[AMMO_SLOT].tier if AMMO_SLOT in slots else 999
     tier = lambda s: min(slots[s].tier, cap) if s in slots else None  # noqa: E731
-    ad = ability_damage(player.level(DAMAGE_SKILL[style]), tier("2h weapon"), tier("main hand weapon"),
-                        tier("off-hand weapon"), loadout.damage_bonus)
-    acc = g(player.level(ACCURACY_SKILL[style])) + 2.5 * g(min(loadout.weapon_tier, cap) or 1)
+    ad = ability_damage(player.level(DAMAGE_SKILL[style]) + buff.boost(DAMAGE_SKILL[style]), tier("2h weapon"),
+                        tier("main hand weapon"), tier("off-hand weapon"), loadout.damage_bonus)
+    accuracy_level = player.level(ACCURACY_SKILL[style]) + buff.boost(ACCURACY_SKILL[style]) + buff.accuracy_levels
+    acc = g(accuracy_level) + 2.5 * g(min(loadout.weapon_tier, cap) or 1)
     return ad, acc
 
 
@@ -213,11 +336,11 @@ def dps(ad: float, acc: float, level: int, monster: dict, style: str, ability_le
     return hit * best / 100 / rotation.TICK_SECONDS
 
 
-def loadout_dps(player: PlayerState, loadout, monster: dict | None = None) -> float:
-    ad, acc = loadout_stats(player, loadout)
+def loadout_dps(player: PlayerState, loadout, monster: dict | None = None, buff: Buff = NO_BUFF) -> float:
+    ad, acc = loadout_stats(player, loadout, buff)
     damage, accuracy, hit = target_bonus(loadout, monster)
     form, conduit = weapon_form(loadout)
-    return dps(ad * damage, acc * accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE,
+    return dps(ad * damage * buff.damage, acc * accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE,
                loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit, relic_options(player), hit)
 
 
@@ -268,8 +391,8 @@ def fitted_loadout(player: PlayerState, style: str, monster: dict | None, extra=
     return out
 
 
-def fitted_dps(player: PlayerState, style: str, monster: dict | None, extra=()) -> float:
-    return loadout_dps(player, fitted_loadout(player, style, monster, extra), monster)
+def fitted_dps(player: PlayerState, style: str, monster: dict | None, extra=(), buff: Buff = NO_BUFF) -> float:
+    return loadout_dps(player, fitted_loadout(player, style, monster, extra), monster, buff)
 
 
 def reference_dps(level: int, tier: int, monster: dict, style: str, damage: float = 1.0, hit_bonus: float = 0.0) -> float:
@@ -364,8 +487,8 @@ def anchored_kph(player_dps: float, life_points: float, overhead: float, aoe: fl
 
 
 def spot_upkeep(player: PlayerState, name: str, m: dict, style: str, d: float, kph: float, aoe: float = 1.0,
-                overhead: float = DEFAULT_OVERHEAD_SECONDS):
-    """sustain.Upkeep for fighting `m` (page `name`) in `style` at `kph`, `aoe` of them at a time."""
+                overhead: float = DEFAULT_OVERHEAD_SECONDS, buff: Buff = NO_BUFF):
+    """sustain.Upkeep for fighting `m` (page `name`) in `style` at `kph`, `aoe` of them at a time, with `buff` on."""
     from ..drops import tables
     from . import sustain
 
@@ -373,10 +496,30 @@ def spot_upkeep(player: PlayerState, name: str, m: dict, style: str, d: float, k
     bones = [item for item, chance, *_ in tables()["sources"].get(name, [])
              if item in sustain.BONE_CLASS and isinstance(chance, (int, float)) and chance >= 0.99]
     # Healing abilities heal a share of the damage they deal: ability damage with the target's bonus and the hit chance.
-    ad, acc = loadout_stats(player, loadout)
+    ad, acc = loadout_stats(player, loadout, buff)
     damage, accuracy, hit = target_bonus(loadout, m)
-    dealt = ad * damage * hit_chance(acc * accuracy, m, style, hit)
-    return sustain.upkeep(player, m, d, kph, loadout.armour, bones, style, dealt, attackers=aoe, gap_seconds=overhead)
+    dealt = ad * damage * buff.damage * hit_chance(acc * accuracy, m, style, hit)
+    return sustain.upkeep(player, m, d, kph, loadout.armour, bones, style, dealt, attackers=aoe, gap_seconds=overhead,
+                          extra_drain=buff.drain, extra_doses=buff.doses, extra_using=buff.using)
+
+
+def best_buffed(player: PlayerState, name: str, m: dict, style: str, overhead: float, aoe: float,
+                guide_kph: float | None = None):
+    """(kills/h before upkeep, DPS, sustain.Upkeep or None, Buff) for the way of fighting `m` in `style` that kills
+    most once upkeep is counted: a damage prayer and a potion are used where the kills they add outweigh the prayer
+    potions and backpack slots they take."""
+    best = None
+    for buff in buffs(player, style):
+        d = fitted_dps(player, style, m, buff=buff)
+        if d <= 0:
+            continue
+        seconds = (m["life_points"] / d) / aoe + overhead
+        kph = min(3600 / seconds, MAX_OVER_GUIDE * guide_kph) if guide_kph else 3600 / seconds
+        keep = spot_upkeep(player, name, m, style, d, kph, aoe, overhead, buff)
+        net = kph * (keep.uptime if keep is not None else 1.0)
+        if best is None or net > best[0] * 1.001:  # a tie goes to the simpler way
+            best = (net, kph, d, keep, buff)
+    return best[1:] if best else None
 
 
 GUIDE_STYLE = {"Attack": "melee", "Strength": "melee", "Defence": "melee", "Melee": "melee", "Ranged": "ranged",
@@ -413,14 +556,13 @@ def method_rows(player: PlayerState) -> list[dict]:
         overhead, aoe = anchor_from_guide(src, guide_kph, g_row["level_min"], style, g_row.get("guide_gear"))
         # A combat skill's row is fought in that skill's style, with the player's best loadout for it: the xp is
         # that style's, however much stronger another of the player's styles is. Slayer xp comes in any style.
-        named = skill in GUIDE_STYLE
-        d = fitted_dps(player, GUIDE_STYLE[skill], m) if named else best_style(player, m)[1]
-        kph = anchored_kph(d, m["life_points"], overhead, aoe, guide_kph)
-        if kph <= 0:
+        used = GUIDE_STYLE[skill] if skill in GUIDE_STYLE else best_style(player, m)[0]
+        # Staying alive there (sustain.py): a spot the player doesn't out-heal loses time to bank trips. A damage
+        # prayer and a potion are on where they pay for their own upkeep.
+        fought = best_buffed(player, src, m, used, overhead, aoe, guide_kph)
+        if fought is None:
             continue
-        # Staying alive there (sustain.py): a spot the player doesn't out-heal loses time to bank trips.
-        used = GUIDE_STYLE[skill] if named else best_style(player, m)[0]
-        keep = spot_upkeep(player, src, m, used, d, kph, aoe, overhead)
+        kph, _d, keep, _buff = fought
         if keep is not None:
             kph *= keep.uptime
         how = f"~{aoe:.1f} targets per kill time (AoE, from the guide)" if aoe > 1 else \

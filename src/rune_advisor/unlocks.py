@@ -72,6 +72,18 @@ UNLOCKS: tuple[Unlock, ...] = (
            "Dragon scimitar's special attack (25% adrenaline): +25% hit chance with slash weapons for a minute; kept "
            "in the backpack as a switch", quests=("Monkey Madness",), levels={"Attack": 60}, buy=(100_000, COINS),
            items=("Dragon scimitar",), style="melee"),
+    Unlock("knight_waves", "Beat the Knight Waves for Piety, Rigour and Augury",
+           "Chivalry (Prayer 60, +7%) and Piety, Rigour, Augury (70; Sanctity from Selene at Necromancy 60): +8% damage "
+           "and 8 levels of accuracy in their style, 200 prayer points a minute",
+           quests=("King's Ransom",), achievement="Pious Prayers", levels={"Prayer": 70, "Defence": 70},
+           affects=COMBAT_SKILLS, weight=0.0,
+           notes=("measured on training spots, where the prayer is on only when it pays for its prayer potions; "
+                  "boss kill rates don't count it yet",)),
+    Unlock("curses", "Finish The Temple at Senntisten for the Ancient Curses",
+           "Ancient Curses: Soul Split (Prayer 92) and Turmoil, Anguish, Torment, Sorrow (95): +10% damage and 10 "
+           "levels of accuracy, 300 prayer points a minute", quests=("The Temple at Senntisten",),
+           levels={"Prayer": 95}, affects=COMBAT_SKILLS, weight=0.5,
+           notes=("measured on training spots; the curses' drain on the enemy and boss kill rates aren't counted",)),
     Unlock("aspects", "Finish Desert Treasure for the Vampyrism and Penance aspects",
            "Ancient Magicks: Vampyrism (Magic 69) heals 5% of damage dealt, Penance (Magic 67) restores 5% of damage "
            "taken as prayer points; 12 minutes a cast, one aspect at a time: the first passive healing most accounts get",
@@ -186,6 +198,12 @@ def grant(player: PlayerState, u: Unlock) -> PlayerState:
         for title in u.quests:
             if (q := p.quests.get(title)) is not None:
                 p.quests[title] = dataclasses.replace(q, status=QuestStatus.COMPLETED)
+    if u.achievement and (a := p.achievements.get(u.achievement)) is not None:
+        p.achievements = {**p.achievements, u.achievement: dataclasses.replace(a, completed=True)}
+    # Levels it needs that aren't themselves being measured (Prayer for a damage prayer): had, as the cost says.
+    for skill, lvl in u.levels.items():
+        if skill not in u.affects and (sk := p.skills.get(skill)) is not None and sk.level < lvl:
+            p.skills = {**p.skills, skill: dataclasses.replace(sk, level=lvl)}
     if u.belt_vars:
         p.vars = {**p.vars, u.belt_vars[0]: 1}
     elif u.items:
