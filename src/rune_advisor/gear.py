@@ -49,14 +49,16 @@ class Item:
     bonus: float
     armour: float
     reqs: dict[str, int]
+    attack: str = ""  # the weapon's attack style or the ammunition it is ("slash", "bolts", "arrows")
+    reach: int = 0  # attack range in tiles (a halberd's 2)
 
 
 def _item(name: str) -> Item | None:
     row = equipment()["items"].get(name)
     if row is None:
         return None
-    slot, cls, tier, damage, accuracy, bonus, armour, _lp, reqs, _style, _range = row
-    return Item(name, slot or "", cls, tier, damage, accuracy, bonus, armour, reqs)
+    slot, cls, tier, damage, accuracy, bonus, armour, _lp, reqs, attack, reach = row
+    return Item(name, slot or "", cls, tier, damage, accuracy, bonus, armour, reqs, attack or "", reach or 0)
 
 
 @cache

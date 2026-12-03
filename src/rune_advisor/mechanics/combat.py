@@ -17,10 +17,12 @@
   2.05 abilities' worth per global cooldown for everyone, until 2026-11-29): scripts/calibrate_combat.py now only
   reports how the model compares with them. What the rotation leaves out (damage prayers and potions, auras,
   perks, codex-unlocked abilities, weapon specials) is missing from the damage, listed in rotation.py.
-- Target bonuses: a monster's page lists what it is susceptible to ("undead slayer", "demon slayer"...); an item in
-  TARGET_BONUS adds its damage and accuracy against monsters with its tag (the Salve amulet: 15%, enchanted 20%, against
-  the undead). `fitted_loadout` wears such an item where it beats the slot's usual pick, so owning one shows up in
-  the kill rate of the monsters it works on and nowhere else.
+- Target bonuses: a monster's page lists what it is susceptible to ("undead slayer", "havensilver"...); `item_bonus`
+  gives an item's damage, accuracy and hit chance against monsters with its tag (the Salve amulet: 15%, enchanted 20%,
+  against the undead; Havensilver weapons and bolts: +50% damage and +75% hit chance against sanguine creatures).
+  `fitted_loadout` wears such an item where it beats the slot's usual pick (a tier 60 halberd over a tier 90 weapon
+  when the bonus makes up for it), so owning one shows up in the kill rate of the monsters it works on and nowhere
+  else. Ammunition is only ever in a loadout this way, and caps its weapon at the ammunition's tier.
 - Kill time = life points / DPS + an overhead per kill (respawns, finding the next target, looting),
   else DEFAULT_OVERHEAD_SECONDS. For spots a training guide names (method_rows), the guide's kill rate
   anchors it: slower than a typical setup's single-target kill means overhead, faster means several
@@ -84,9 +86,10 @@ def affinity(monster: dict, style: str) -> float:
     return monster.get(f"{style}_affinity") or 60
 
 
-def hit_chance(accuracy: float, monster: dict, style: str) -> float:
+def hit_chance(accuracy: float, monster: dict, style: str, bonus: float = 0.0) -> float:
+    """Chance to hit; `bonus` is a hit chance buff, added to the result (the game's "+N% hit chance")."""
     rating = math.floor((monster.get("armour") or 0) + g(monster.get("defence_level") or 1))
-    return min(1.0, affinity(monster, style) / 100 * accuracy / max(1, rating))
+    return min(1.0, affinity(monster, style) / 100 * accuracy / max(1, rating) + bonus)
 
 
 # Item -> (the susceptibility it needs on the target, extra damage, extra accuracy), from the items' wiki pages.
@@ -96,25 +99,58 @@ TARGET_BONUS: dict[str, tuple[str, float, float]] = {
 }
 
 
-def target_bonus(loadout, monster: dict | None) -> tuple[float, float]:
-    """(damage multiplier, accuracy multiplier) of the worn items' bonuses against this target."""
+# Havensilver weapons (greatsword, halberd, longswords, bolts, at any upgrade) against sanguine creatures, from the
+# wiki's Havensilver weapons page: the target takes 50% more damage and the attacker gets a 75% hit chance buff, read
+# here as added to the hit chance like the game's other hit chance buffs. (30% against the Ghrazi Blood Knights:
+# not told apart.) It is the weapon's effect: counted once, for the weapon in hand or the bolts fired.
+HAVENSILVER = ("havensilver", 0.50, 0.0, 0.75)
+HAND_SLOTS = ("2h weapon", "main hand weapon", "off-hand weapon", "off-hand")
+STRIKING_SLOTS = ("2h weapon", "main hand weapon", "ammo")
+# What each kind of ammunition is fired from (equipment.json's attack style of the weapon = the ammo's own).
+AMMO_SLOT = "ammo"
+
+
+def item_bonus(name: str) -> tuple[str, float, float, float] | None:
+    """(susceptibility tag, extra damage, extra accuracy, hit chance added) of an item with a bonus against some
+    targets, else None."""
+    if name.startswith("Havensilver "):
+        return HAVENSILVER
+    b = TARGET_BONUS.get(name)
+    return (*b, 0.0) if b else None
+
+
+def target_bonus(loadout, monster: dict | None) -> tuple[float, float, float]:
+    """(damage multiplier, accuracy multiplier, hit chance added) of the worn items' bonuses against this target.
+    A weapon's bonus counts once and only for what strikes (two Havensilver longswords are one bonus; an off-hand
+    alone is none)."""
     tags = (monster or {}).get("susceptible_to") or ()
     damage = accuracy = 1.0
-    for item in loadout.slots.values():
-        if (b := TARGET_BONUS.get(item.name)) and b[0] in tags:
-            damage *= 1 + b[1]
-            accuracy *= 1 + b[2]
-    return damage, accuracy
+    hit = 0.0
+    struck = set()
+    for slot, item in loadout.slots.items():
+        b = item_bonus(item.name)
+        if not b or b[0] not in tags:
+            continue
+        if "weapon" in slot or slot == AMMO_SLOT:
+            if slot not in STRIKING_SLOTS or b[0] in struck:
+                continue
+            struck.add(b[0])
+        damage *= 1 + b[1]
+        accuracy *= 1 + b[2]
+        hit += b[3]
+    return damage, accuracy, hit
 
 
 def loadout_stats(player: PlayerState, loadout) -> tuple[float, float]:
     """(ability damage, accuracy) of a gear.Loadout for the player."""
     style = loadout.style
     slots = loadout.slots
-    tier = lambda s: slots[s].tier if s in slots else None  # noqa: E731
+    # Ammunition caps the weapon firing it at its own tier (Havensilver bolts +2 make any crossbow tier 60).
+    cap = slots[AMMO_SLOT].tier if AMMO_SLOT in slots else 999
+    tier = lambda s: min(slots[s].tier, cap) if s in slots else None  # noqa: E731
     ad = ability_damage(player.level(DAMAGE_SKILL[style]), tier("2h weapon"), tier("main hand weapon"),
                         tier("off-hand weapon"), loadout.damage_bonus)
-    acc = g(player.level(ACCURACY_SKILL[style])) + 2.5 * g(loadout.weapon_tier or 1)
+    acc = g(player.level(ACCURACY_SKILL[style])) + 2.5 * g(min(loadout.weapon_tier, cap) or 1)
     return ad, acc
 
 
@@ -161,14 +197,15 @@ def relic_options(player: PlayerState) -> tuple[frozenset, ...]:
 
 
 def dps(ad: float, acc: float, level: int, monster: dict, style: str, ability_level: int | None = None,
-        form: str = "2h", conduit: bool = True, relics: tuple[frozenset, ...] = NO_RELICS) -> float:
+        form: str = "2h", conduit: bool = True, relics: tuple[frozenset, ...] = NO_RELICS,
+        hit_bonus: float = 0.0) -> float:
     """Damage a second: one 100% hit's worth (ability damage x hit chance x crits) times what the style's
     Revolution bar makes of it against a target this tough (rotation.rate, percent per tick). `ability_level` is
     the level that unlocks the style's abilities (Attack for melee) where it differs from the damage level;
     `relics` the relic power combinations to choose from (the best for this target counts)."""
     from . import rotation
 
-    hit = ad * hit_chance(acc, monster, style) * (1 + CRIT_CHANCE * crit_bonus(level))
+    hit = ad * hit_chance(acc, monster, style, hit_bonus) * (1 + CRIT_CHANCE * crit_bonus(level))
     if hit <= 0:
         return 0.0
     toughness = 100 * (monster.get("life_points") or REFERENCE["life_points"]) / hit
@@ -178,40 +215,70 @@ def dps(ad: float, acc: float, level: int, monster: dict, style: str, ability_le
 
 def loadout_dps(player: PlayerState, loadout, monster: dict | None = None) -> float:
     ad, acc = loadout_stats(player, loadout)
-    damage, accuracy = target_bonus(loadout, monster)
+    damage, accuracy, hit = target_bonus(loadout, monster)
     form, conduit = weapon_form(loadout)
     return dps(ad * damage, acc * accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE,
-               loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit, relic_options(player))
+               loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit, relic_options(player), hit)
 
 
-def fitted_loadout(player: PlayerState, style: str, monster: dict | None):
-    """The player's best loadout for a style against this target: the usual best one, with an owned item whose
-    bonus applies to the target (TARGET_BONUS) worn wherever that deals more damage."""
+def wield(slots: dict, items) -> dict | None:
+    """`slots` with `items` put on, hands kept consistent (a two-hander empties both hands, a one-hander drops the
+    two-hander); None when they can't be used together (ammunition the weapon in hand doesn't fire)."""
+    out = dict(slots)
+    for item in sorted(items, key=lambda i: i.slot == AMMO_SLOT):  # weapons first, then what they fire
+        if item.slot == "2h weapon":
+            for s in HAND_SLOTS:
+                out.pop(s, None)
+        elif item.slot in ("main hand weapon", "off-hand weapon", "off-hand"):
+            out.pop("2h weapon", None)
+            if item.slot != "main hand weapon":
+                out.pop("off-hand weapon" if item.slot == "off-hand" else "off-hand", None)
+        elif item.slot == AMMO_SLOT:
+            firing = [i for s, i in out.items() if "weapon" in s]
+            if not firing or any(i.attack != item.attack for i in firing):
+                return None
+        out[item.slot] = item
+    return out
+
+
+def fitted_loadout(player: PlayerState, style: str, monster: dict | None, extra=()):
+    """The player's best loadout for a style against this target: the usual best one, with the owned items whose
+    bonus applies to the target (`item_bonus`: a Salve amulet, Havensilver weapons) worn wherever that deals more
+    damage, singly or as a pair (both longswords; bolts with nothing else changed). `extra` adds items the player
+    doesn't hold, for a what-if."""
     from ..gear import Loadout, best_loadout, owned_equipment
 
     out = best_loadout(player, style)
     tags = (monster or {}).get("susceptible_to") or ()
     if not tags:
         return out
-    for item in owned_equipment(player):
-        b = TARGET_BONUS.get(item.name)
-        if not b or b[0] not in tags or item.cls not in (style, "hybrid", "all", "none"):
+    fits = [i for i in [*owned_equipment(player), *extra] if (b := item_bonus(i.name)) and b[0] in tags
+            and i.cls in (style, "hybrid", "all", "none")
+            and all(player.level(s) >= lvl for s, lvl in i.reqs.items())]
+    sets = [(i,) for i in fits] + [(a, b) for a in fits for b in fits
+                                   if a.slot == "main hand weapon" and b.slot == "off-hand weapon"]
+    best = loadout_dps(player, out, monster)
+    for items in sets:
+        slots = wield(out.slots, items)
+        if slots is None:
             continue
-        trial = Loadout(style, {**out.slots, item.slot: item})
-        if loadout_dps(player, trial, monster) > loadout_dps(player, out, monster):
-            out = trial
+        trial = Loadout(style, slots)
+        if (d := loadout_dps(player, trial, monster)) > best:
+            out, best = trial, d
     return out
 
 
-def fitted_dps(player: PlayerState, style: str, monster: dict | None) -> float:
-    return loadout_dps(player, fitted_loadout(player, style, monster), monster)
+def fitted_dps(player: PlayerState, style: str, monster: dict | None, extra=()) -> float:
+    return loadout_dps(player, fitted_loadout(player, style, monster, extra), monster)
 
 
-def reference_dps(level: int, tier: int, monster: dict, style: str) -> float:
-    """DPS of a typical setup at a level and weapon tier (a two-hander, REF_BONUS_PER_TIER bonus)."""
+def reference_dps(level: int, tier: int, monster: dict, style: str, damage: float = 1.0, hit_bonus: float = 0.0) -> float:
+    """DPS of a typical setup at a level and weapon tier (a two-hander, REF_BONUS_PER_TIER bonus); `damage` and
+    `hit_bonus` are a target bonus the setup's weapon carries."""
     tier = min(tier, REF_MAX_TIER)
     ad = ability_damage(level, two_h=tier, bonus=REF_BONUS_PER_TIER * tier)
-    return dps(ad, g(level) + 2.5 * g(tier), level, monster, style)  # a two-hander; a conduit for Necromancy
+    # a two-hander; a conduit for Necromancy
+    return dps(ad * damage, g(level) + 2.5 * g(tier), level, monster, style, hit_bonus=hit_bonus)
 
 
 @cache
@@ -264,14 +331,23 @@ def kills_per_hour(player: PlayerState, name: str, overhead: float = DEFAULT_OVE
     return min(MAX_KILLS_PER_HOUR, 3600 / seconds), style, seconds
 
 
-def anchor_from_guide(name: str, guide_kph: float, level: int, style: str) -> tuple[float, float]:
+def anchor_from_guide(name: str, guide_kph: float, level: int, style: str, gear: str | None = None) -> tuple[float, float]:
     """(overhead seconds per kill, AoE factor) implied by a guide's kill rate, with a typical setup at
     the guide's level: slower than that setup's single-target kill time means overhead; faster means
-    several targets die per kill time (AoE), by the ratio."""
+    several targets die per kill time (AoE), by the ratio. `gear` names the weapon a guide's rate is for when it
+    is not the typical one (a row's `guide_gear`: Havensilver halberd +2): its tier and its bonus on the target."""
     m = monster(name)
     if not m or not m.get("life_points") or guide_kph <= 0:
         return DEFAULT_OVERHEAD_SECONDS, 1.0
-    kill = m["life_points"] / max(1e-9, reference_dps(level, level, m, style))
+    tier, damage, hit = level, 1.0, 0.0
+    if gear:
+        from ..gear import _item
+
+        if (item := _item(gear)) is not None:
+            tier = min(level, item.tier)
+            if (b := item_bonus(gear)) and b[0] in (m.get("susceptible_to") or ()):
+                damage, hit = 1 + b[1], b[3]
+    kill = m["life_points"] / max(1e-9, reference_dps(level, tier, m, style, damage, hit))
     per_kill = 3600 / guide_kph
     return (per_kill - kill, 1.0) if per_kill >= kill else (0.0, kill / per_kill)
 
@@ -298,8 +374,8 @@ def spot_upkeep(player: PlayerState, name: str, m: dict, style: str, d: float, k
              if item in sustain.BONE_CLASS and isinstance(chance, (int, float)) and chance >= 0.99]
     # Healing abilities heal a share of the damage they deal: ability damage with the target's bonus and the hit chance.
     ad, acc = loadout_stats(player, loadout)
-    damage, accuracy = target_bonus(loadout, m)
-    dealt = ad * damage * hit_chance(acc * accuracy, m, style)
+    damage, accuracy, hit = target_bonus(loadout, m)
+    dealt = ad * damage * hit_chance(acc * accuracy, m, style, hit)
     return sustain.upkeep(player, m, d, kph, loadout.armour, bones, style, dealt, attackers=aoe, gap_seconds=overhead)
 
 
@@ -334,15 +410,16 @@ def method_rows(player: PlayerState) -> list[dict]:
         m = monster(src)
         if not m or not m.get("life_points"):
             continue
-        overhead, aoe = anchor_from_guide(src, guide_kph, g_row["level_min"], style)
-        # The guide's style when it names one (Ranged, Magic...), else the player's best against it.
-        d = fitted_dps(player, GUIDE_STYLE[skill], m) if skill in GUIDE_STYLE \
-            and skill != "Melee" else best_style(player, m)[1]
+        overhead, aoe = anchor_from_guide(src, guide_kph, g_row["level_min"], style, g_row.get("guide_gear"))
+        # The guide's style when it names one (Ranged, Magic...), else the player's best against it. A row rated
+        # with a named weapon (`guide_gear`) is fought in that weapon's style: its xp is that style's.
+        named = skill in GUIDE_STYLE and (skill != "Melee" or bool(g_row.get("guide_gear")))
+        d = fitted_dps(player, GUIDE_STYLE[skill], m) if named else best_style(player, m)[1]
         kph = anchored_kph(d, m["life_points"], overhead, aoe, guide_kph)
         if kph <= 0:
             continue
         # Staying alive there (sustain.py): a spot the player doesn't out-heal loses time to bank trips.
-        used = GUIDE_STYLE[skill] if skill in GUIDE_STYLE and skill != "Melee" else best_style(player, m)[0]
+        used = GUIDE_STYLE[skill] if named else best_style(player, m)[0]
         keep = spot_upkeep(player, src, m, used, d, kph, aoe, overhead)
         if keep is not None:
             kph *= keep.uptime
@@ -351,7 +428,8 @@ def method_rows(player: PlayerState) -> list[dict]:
         rows.append(row(skill, g_row["method"], g_row["level_min"], g_row.get("level_max"), kph * per_kill,
                         requirements=g_row.get("requirements", ""), drop_sources=g_row.get("drop_sources"),
                         assumptions=[how, "your Revolution bar simulated ability by ability; "
-                                          f"guide gear = tier {min(g_row['level_min'], REF_MAX_TIER)}",
+                                          "guide gear = " + (g_row.get("guide_gear")
+                                                             or f"tier {min(g_row['level_min'], REF_MAX_TIER)}"),
                                      *([keep.describe()] if keep is not None else [])],
                         sustained=keep.sustainable if keep is not None else None,
                         activity=g_row["method"], kills_per_hour=kph,

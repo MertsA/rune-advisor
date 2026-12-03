@@ -109,7 +109,8 @@ def test_salve_amulet_counts_against_the_undead_only():
     plain = combat.fitted_loadout(p, "melee", combat.REFERENCE)
     fitted = combat.fitted_loadout(p, "melee", undead)
     assert plain.slots["neck"].name == "Amulet of fury" and fitted.slots["neck"].name == "Salve amulet (e)"
-    assert combat.target_bonus(fitted, undead) == (1.2, 1.2) and combat.target_bonus(fitted, combat.REFERENCE) == (1.0, 1.0)
+    assert combat.target_bonus(fitted, undead) == (1.2, 1.2, 0.0)
+    assert combat.target_bonus(fitted, combat.REFERENCE) == (1.0, 1.0, 0.0)
     # 20% damage and 20% accuracy (while the hit chance is under 100%): up to 1.44x, less the fury's bonus given up.
     gain = combat.fitted_dps(p, "melee", undead) / combat.fitted_dps(p, "melee", combat.REFERENCE)
     assert 1.2 < gain <= 1.44
@@ -128,3 +129,65 @@ def test_monster_records_carry_susceptibilities_and_attacks():
     assert "undead slayer" in hermod["susceptible_to"]
     ghoul = combat.monster("Ghoul")
     assert ghoul["melee_max_hit"] > 0 and ghoul["primary_attack_style"] == "melee" and "undead slayer" not in ghoul["susceptible_to"]
+
+
+def test_havensilver_weapons_count_against_sanguine_creatures():
+    """A Havensilver weapon (tier 60 at +2) deals 50% more damage with +75% hit chance against sanguine creatures:
+    it is wielded there over a stronger weapon when that deals more, and nowhere else; a pair of longswords is one
+    bonus, an off-hand alone none, and bolts cap the crossbow firing them at their tier."""
+    from rune_advisor.gear import Loadout, _item
+    from rune_advisor.mechanics import combat
+
+    bogolin = combat.monster("Sanguine bogolin")
+    assert "havensilver" in bogolin["susceptible_to"]
+    assert combat.item_bonus("Havensilver halberd +2") == combat.HAVENSILVER
+    assert combat.item_bonus("Havensilver bolt") == combat.HAVENSILVER and combat.item_bonus("Rune halberd") is None
+
+    p = _player(bank={"Havensilver halberd +2": 1, "Noxious scythe": 1}, Attack=90, Strength=90)
+    assert combat.fitted_loadout(p, "melee", combat.REFERENCE).slots["2h weapon"].name == "Noxious scythe"
+    fitted = combat.fitted_loadout(p, "melee", bogolin)
+    assert fitted.slots["2h weapon"].name == "Havensilver halberd +2"
+    assert combat.target_bonus(fitted, bogolin) == (1.5, 1.0, 0.75)
+    assert combat.fitted_dps(p, "melee", bogolin) > combat.loadout_dps(p, combat.fitted_loadout(p, "melee", None), bogolin)
+
+    # Not held: the same answer as a what-if, and nothing without it.
+    bare = _player(bank={"Noxious scythe": 1}, Attack=90, Strength=90)
+    assert combat.fitted_loadout(bare, "melee", bogolin).slots["2h weapon"].name == "Noxious scythe"
+    what_if = combat.fitted_loadout(bare, "melee", bogolin, [_item("Havensilver halberd +2")])
+    assert what_if.slots["2h weapon"].name == "Havensilver halberd +2"
+
+    main, off = _item("Havensilver longsword +2"), _item("Havensilver off-hand longsword +2")
+    pair = Loadout("melee", {"main hand weapon": main, "off-hand weapon": off})
+    assert combat.target_bonus(pair, bogolin) == (1.5, 1.0, 0.75)
+    assert combat.target_bonus(Loadout("melee", {"off-hand weapon": off}), bogolin) == (1.0, 1.0, 0.0)
+    # Hands stay consistent: a two-hander empties both, a one-hander drops the two-hander.
+    assert set(combat.wield(pair.slots, [_item("Havensilver halberd +2")])) == {"2h weapon"}
+    assert "2h weapon" not in combat.wield({"2h weapon": _item("Noxious scythe")}, [main, off])
+
+    bolts, crossbow = _item("Havensilver bolt +2"), _item("Ascension crossbow")
+    assert combat.wield({"2h weapon": _item("Noxious longbow")}, [bolts]) is None  # a bow fires no bolts
+    loaded = Loadout("ranged", combat.wield({"main hand weapon": crossbow}, [bolts]))
+    archer = _player(Ranged=90)
+    plain_ad, _ = combat.loadout_stats(archer, Loadout("ranged", {"main hand weapon": crossbow}))
+    capped_ad, _ = combat.loadout_stats(archer, loaded)
+    assert capped_ad < plain_ad and combat.target_bonus(loaded, bogolin) == (1.5, 1.0, 0.75)
+
+
+def test_a_guide_row_rated_with_a_named_weapon_is_anchored_on_it():
+    """The Sanguine bogolin rows quote a rate with Havensilver weapons: the typical setup the rate is compared with
+    carries the weapon's tier and bonus, so the bonus isn't mistaken for extra targets."""
+    from rune_advisor.cost import _load_wiki_rates
+    from rune_advisor.mechanics import combat
+
+    rows = [r for r in _load_wiki_rates(True) if r.get("guide_gear")]
+    assert {r["guide_gear"] for r in rows} >= {"Havensilver halberd +2", "Havensilver bolt +2"}
+    kph = 940_000 / 660
+    _, plain = combat.anchor_from_guide("Sanguine bogolin", kph, 70, "melee")
+    _, named = combat.anchor_from_guide("Sanguine bogolin", kph, 70, "melee", "Havensilver halberd +2")
+    assert 1.0 <= named < plain
+
+    with_it = _player(bank={"Havensilver halberd +2": 1, "Noxious scythe": 1}, Attack=90, Strength=90, Defence=90)
+    without = _player(bank={"Noxious scythe": 1}, Attack=90, Strength=90, Defence=90)
+    rate = lambda p: next(r["xp_per_hour"] for r in combat.method_rows(p)  # noqa: E731
+                          if r["method"].startswith("Sanguine bogolins") and r["skill"] == "Melee")
+    assert rate(with_it) > rate(without)

@@ -16,11 +16,18 @@ TzKal-Zuk's pieces). The recipe
 chain is expanded through intermediate gear the player doesn't own (tier 60 -> 70 -> 80 -> 90); dropped
 inputs, less what's held, cost kills at their fastest source; a craft with an unsourced input is skipped; other inputs go through the gatherer; each recipe's level
 is a skill plan.
+
+Weapons for one kind of target (`_target_weapons`): a weapon whose bonus only counts against some monsters
+(combat.item_bonus: Havensilver against sanguine creatures) never beats the owned loadout on the neutral reference,
+so it is judged where it works: against the training spots (guide rows' monsters) susceptible to it, as the gain
+of combat.fitted_loadout with it in hand, and valued by planning the style's skills again with it. Cost as a
+crafted upgrade. Ammunition (Havensilver bolts) isn't offered: what a training hour uses up isn't modelled.
 Value points = % gained. Non-ironmen would buy these, so the track is ironman-only.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from itertools import combinations
 
 from ... import sim
@@ -379,6 +386,143 @@ def _wanted(ctx: Context) -> list[Candidate]:
     return out
 
 
+def _chain_quests(names: list[str]) -> list[str]:
+    """Quests the recipes making `names` (and the gear they are upgraded from) need."""
+    from ..catalogue import catalogue
+
+    by_output: dict[str, dict] = {}
+    for r in catalogue():
+        if not r.get("conversion"):
+            by_output.setdefault(r["output"], r)
+    quests, todo, seen = [], list(names), set()
+    while todo:
+        name = todo.pop()
+        if name in seen or (r := by_output.get(name)) is None:
+            continue
+        seen.add(name)
+        quests += [q for q in r.get("quests") or [] if q not in quests]
+        todo += [m for m, _ in r["materials"] if m in equipment()["items"]]
+    return quests
+
+
+def _with_items(ctx: Context, names: list[str]) -> Context:
+    """The context with `names` in the bank: a player copy and fresh planner caches (tracks/unlocks.what_if)."""
+    from ..joint import _copy_player
+
+    player = _copy_player(ctx.player)
+    bank = player.inventories.setdefault("BANK", {})
+    for n in names:
+        bank[n] = bank.get(n, 0) + 1
+    cost = ctx.build_cost(player) if ctx.build_cost else ctx.cost
+    return dataclasses.replace(ctx, player=player, cost=cost, _needs=None, _gatherer=None, _finding_needs=False,
+                               _activities=None, _urn_options={}, _urn_xp={})
+
+
+def _spot_gains(ctx: Context) -> dict[tuple[str, ...], tuple[str, str, float]]:
+    """{weapons: (style, monster, gain)}: unowned weapons with a target bonus (one two-hander, or a main and
+    off-hand pair) that a recipe makes, with the training spot where wielding them gains the most damage."""
+    from ...cost import _load_wiki_rates, usable_wiki_rows
+    from ...mechanics import combat
+    from ..catalogue import catalogue
+
+    p = ctx.player
+    owned = {i.name for i in owned_equipment(p)}
+    made = {r["output"] for r in catalogue()}
+    weapons = [i for n in equipment()["items"] if n not in owned and n in made and combat.item_bonus(n)
+               and (i := _item(n)) is not None and i.cls in STYLES and "weapon" in i.slot]
+    sets = [(i,) for i in weapons if i.slot == "2h weapon"]
+    sets += [(a, b) for a in weapons for b in weapons if a.slot == "main hand weapon" and b.slot == "off-hand weapon"
+             and a.tier == b.tier]
+    spots = {s for row in usable_wiki_rows(_load_wiki_rates(p.members)) for s in row.get("drop_sources") or []}
+    out: dict[tuple[str, ...], tuple[str, str, float]] = {}
+    base: dict[tuple[str, str], float] = {}
+    for spot in sorted(spots):
+        m = combat.monster(spot)
+        tags = (m or {}).get("susceptible_to") or ()
+        for items in sets:
+            if combat.item_bonus(items[0].name)[0] not in tags:
+                continue
+            style = items[0].cls
+            if (style, spot) not in base:
+                base[style, spot] = combat.fitted_dps(p, style, m)
+            # Judged at the level that wields it: the levels are part of the cost.
+            trial = dataclasses.replace(p, skills={**p.skills, **{
+                s: dataclasses.replace(p.skills[s], level=max(p.level(s), lvl))
+                for i in items for s, lvl in i.reqs.items() if s in p.skills}})
+            gain = combat.fitted_dps(trial, style, m, items) / max(1e-9, base[style, spot]) - 1
+            key = tuple(i.name for i in items)
+            if gain >= MIN_GAIN and gain > out.get(key, ("", "", 0.0))[2]:
+                out[key] = (style, spot, gain)
+    # One per style: the biggest gain, then the longer reach (a halberd over a greatsword), then the fewer pieces.
+    best: dict[str, tuple[str, ...]] = {}
+    for key, (style, _spot, gain) in out.items():
+        rank = (gain, max(_item(n).reach for n in key), -len(key))
+        if style not in best or rank > (out[best[style]][2], max(_item(n).reach for n in best[style]), -len(best[style])):
+            best[style] = key
+    return {k: out[k] for k in best.values()}
+
+
+def _target_weapons(ctx: Context) -> list[Candidate]:
+    from ..plans import goal_levels, quests_plan
+
+    p, out, cache = ctx.player, [], {}
+    gains = _spot_gains(ctx)
+    goals = goal_levels(ctx) if gains else {}
+    for names, (style, spot, gain) in gains.items():
+        drops, other, levels, held, boostable = {}, {}, {}, dict(p.holdings), {}
+        if not all(_expand(ctx, n, 1, drops, other, levels, held, cache, boostable=boostable) for n in names):
+            continue
+        hours, lines, unknowns = 0.0, [], []
+        for m, n in drops.items():
+            src, chance, rate = _drop_source(ctx, m, cache)
+            kills = n / chance
+            supply, supply_note = supply_hours(ctx, src, kills / rate[0], rate[0], SUPPLY_TAX)
+            if supply_note:
+                unknowns.append(supply_note)
+            hours += kills / rate[0] + supply
+            lines.append(f"{n:,.0f} more {m}: ~{kills:,.0f} kills of {src} (~{kills / rate[0]:.1f}h + {supply:.1f}h supplies)")
+            if "estimated" in rate[1]:
+                unknowns.append("kill rate estimated from gear")
+        plan = Plan()
+        for s, lvl in levels.items():
+            plan.add(level_or_boost(ctx, s, lvl, CRAFT_BOOST_HOURS, boostable.get(s, False)))
+        for s, lvl in {s: lvl for n in names for s, lvl in _item(n).reqs.items()}.items():
+            plan.add(skill_plan(ctx, s, lvl))  # wielding it: the real level
+        open_quests = [q for q in _chain_quests(list(names)) if (k := p.quests.get(q)) is None or not k.done]
+        if open_quests:
+            plan.add(quests_plan(ctx, open_quests))
+            unknowns.append("the recipe's quest may only need starting: costed to its end")
+        g = ctx.gatherer.plan({m: int(-(-q // 1)) for m, q in other.items()}) if other else None
+        gather_h = (g.hours + g.coins / gathering.COINS_PER_HOUR) if g else 0.0
+        if g and g.short:
+            continue  # an input with no known source: the cost would be a fiction
+        gross = hours + gather_h + plan.hours
+        # Worth: the style's training to its goal levels, planned again with the weapon in the bank.
+        saved, saves, alt = 0.0, [], None
+        for s in STYLE_SKILLS.get(style, ()):
+            target = goals.get(s)
+            if not target or p.level(s) >= target:
+                continue
+            alt = alt or _with_items(ctx, list(names))
+            before, after = ctx.level_plan(s, target).hours, alt.level_plan(s, target).hours
+            if before - after > 0.05:
+                saved += before - after
+                saves.append(f"{s} {target}: {before:.1f}h -> {after:.1f}h")
+        net = max(MIN_REWARD_SHARE * gross, gross - saved)
+        what = " and ".join(names)
+        why = f"+{gain:.0%} {style} damage on {spot}s, the bonus of its metal against them"
+        why += (f"; saves ~{saved:.1f}h on " + ", ".join(saves) + f" (cost {gross:.1f}h -> {net:.1f}h)") if saves \
+            else "; nothing planned it would shorten yet"
+        out.append(Candidate(
+            track="gear", title=f"make {what} (+{gain:.0%} {style} damage on {spot}s)", value=round(100 * gain, 1),
+            unit="% gain", cost_hours=round(net, 2),
+            details=[*lines, *(f"gather the other inputs: ~{gather_h:.1f}h" + (f" ({', '.join(g.steps[:4])})" if g.steps else "")
+                               for _ in [0] if g), *plan.steps, *saves],
+            uncertain=bool(unknowns) or plan.uncertain, why=why, skills=set(plan.skills),
+            needs=plan.needs + [l.split(" (~")[0] for l in lines], unknowns=unknowns + plan.unknowns, play_hours=gross))
+    return out
+
+
 class _Gear:
     name = "gear"
     description = "Ironman gear/tool upgrades from drops (Bandos, Subjugation, dragon pickaxe...): % damage or speed vs hours"
@@ -455,6 +599,7 @@ class _Gear:
         out += _crafted(ctx)
         out += _bought(ctx)
         out += _wanted(ctx)
+        out += _target_weapons(ctx)
         # The same pieces from several monsters (Morrigan's from every revenant): keep the fastest.
         best: dict[str, Candidate] = {}
         for c in out:
