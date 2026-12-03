@@ -257,11 +257,12 @@ def test_a_werewolfs_bleed_is_magic_damage_the_potion_blunts():
 def test_poison_is_taken_or_stopped_by_an_antipoison_or_the_totem():
     snake = {**MONSTER, "is_poisonous": True}
     took = sustain.poison_taken(snake)
-    assert took == pytest.approx(0.4 * MONSTER["melee_max_hit"] * 0.8 / 9.6)
+    assert took == pytest.approx(0.45 * MONSTER["melee_max_hit"] * 0.8 / 9.6)
     assert sustain.poison_taken({**snake, "page": "Poison spider"}) == pytest.approx(300 * 0.8 / 9.6) and sustain.poison_taken(MONSTER) == 0
-    # It takes a landed hit and a 1 in 6 chance: a monster that rarely lands poisons for less of the fight.
+    # It takes a landed hit and a 1 in 5 chance: a monster that rarely lands poisons for less of the fight, one
+    # that lands often poisons afresh, each time with a hit at once.
     often, rarely = sustain.poison_taken(snake, 1.0), sustain.poison_taken(snake, 0.01)
-    assert rarely < often < took and often == pytest.approx(took * 28.8 / 29.8)
+    assert rarely < took < often
     bare = sustain.setups(_player(), snake, 1000)
     plain = sustain.setups(_player(), MONSTER, 1000)[0].damage
     atk = sustain.attack(_player(), snake)
