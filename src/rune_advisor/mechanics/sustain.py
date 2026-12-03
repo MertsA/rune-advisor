@@ -138,6 +138,10 @@ BLEEDS = {"Sanguine werewolf": (265.0, 3, "magic", "antisanguine")}
 POISON_CHANCE, POISON_HITS = 1 / 5, 18
 POISON_STRENGTH = {"Exiled kalphite marauder": 75.0, "Poison spider": 300.0, "Poison Scorpion": 400.0}  # max hit 700
 POISON_SHARE, POISON_HIT, POISON_SECONDS = 0.45, 0.8, 9.6
+# Flagged poisonous, but not this poison: a living wyvern's "strong wyvern poison" never touched the poison
+# variables and took 1,473 / 603 / 2,493 / 3,571 in ten ticks beside its icy breath (beta, 2026-12-03: dead in 6 s
+# at Slayer 95). A mechanic of its own, not modelled; an antipoison or the totem is not credited there.
+NOT_ORDINARY_POISON = {"Wyvern"}
 ANTIPOISONS = (("Antipoison++", 12), ("Super antipoison", 6), ("Antipoison", 3))
 ANTIPOISON_TOTEM = "Anti-poison totem"
 SUPPLY_SLOTS = 24  # assumption: backpack slots given to food and potions
@@ -317,7 +321,7 @@ def antipoison(player: PlayerState) -> tuple[str, float, bool] | None:
 
 def poison_taken(monster: dict, landed_per_second: float | None = None) -> float:
     """Life points a second a poisonous monster's poison takes (measured for a few, else assumed: POISON_SHARE)."""
-    if not monster.get("is_poisonous"):
+    if not monster.get("is_poisonous") or monster.get("page") in NOT_ORDINARY_POISON:
         return 0.0
     top = max(monster.get(f"{s}_max_hit") or 0 for s in ("melee", "ranged", "magic"))
     strength = POISON_STRENGTH.get(monster.get("page") or "", POISON_SHARE * top)

@@ -258,6 +258,7 @@ def test_poison_is_taken_or_stopped_by_an_antipoison_or_the_totem():
     snake = {**MONSTER, "is_poisonous": True}
     took = sustain.poison_taken(snake)
     assert took == pytest.approx(0.45 * MONSTER["melee_max_hit"] * 0.8 / 9.6)
+    assert sustain.poison_taken({**snake, "page": "Wyvern"}) == 0  # its "poison" is another mechanic
     assert sustain.poison_taken({**snake, "page": "Poison spider"}) == pytest.approx(300 * 0.8 / 9.6) and sustain.poison_taken(MONSTER) == 0
     # It takes a landed hit and a 1 in 5 chance: a monster that rarely lands poisons for less of the fight, one
     # that lands often poisons afresh, each time with a hit at once.
