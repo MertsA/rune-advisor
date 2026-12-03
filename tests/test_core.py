@@ -5198,3 +5198,16 @@ def test_base_camp_stands():
     # An empty stand: nothing held, nothing to ask.
     empty = {**v, "DINO_BASE_CAMP_SLAYER_STAND_STATE": 1, "DINO_BASE_CAMP_PERK_SKILLCAPE": -1}
     assert pl.var_containers(empty) == {} and pl.stand_note(empty) is None
+
+
+def test_a_row_at_a_slayer_gated_monster_is_held_to_its_slayer_level():
+    """The guides band a row by the assignment's level; the monster may take more (hydrix dragons 101)."""
+    from rune_advisor.cost import slayer_gated
+
+    row = {"skill": "Slayer", "method": "Hydrix", "level_min": 95, "level_max": 101, "drop_sources": ["Hydrix dragon"]}
+    assert (slayer_gated(row)["level_min"], slayer_gated(row)["level_max"]) == (101, None)
+    ranged = slayer_gated({"skill": "Ranged", "method": "Lords", "level_min": 90, "requirements": "",
+                           "drop_sources": ["Abyssal lord"]})
+    assert ranged["level_min"] == 90 and ranged["requirements"] == "115 Slayer"
+    plain = {"skill": "Slayer", "method": "Cows", "level_min": 1, "drop_sources": ["Cow"]}
+    assert slayer_gated(plain) is plain

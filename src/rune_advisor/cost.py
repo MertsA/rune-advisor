@@ -67,6 +67,25 @@ def usable_wiki_rows(rows: list[dict]) -> list[dict]:
             and r.get("figure", "typical") != "per_task"]
 
 
+def slayer_gated(r: dict) -> dict:
+    """A row fighting a monster that takes a Slayer level to harm, held to that level (the guides' bands are the
+    assignment's level: hydrix dragons sat at 95, gemstone dragons' level, though they need 101). A Slayer row
+    starts there; a row in another skill gets it as a requirement. With several monsters named, the lowest counts."""
+    from .mechanics import combat
+
+    levels = [int(m.get("slayer_level") or 0) for name in r.get("drop_sources") or [] if (m := combat.monster(name))]
+    need = min(levels, default=0)
+    if need <= 1:
+        return r
+    if r.get("skill") == "Slayer":
+        if need <= (r.get("level_min") or 1):
+            return r
+        top = r.get("level_max")
+        return {**r, "level_min": need, "level_max": top if top and top > need else None}
+    text = r.get("requirements") or ""
+    return r if f"{need} Slayer" in text else {**r, "requirements": f"{text}; {need} Slayer".lstrip("; ")}
+
+
 def wiki_rate_bands(rows: list[dict]) -> dict[str, list[tuple[int, float | None, str]]]:
     """Per skill, [(from_level, xp_per_hour, method)] at each level where a method starts.
     xp_per_hour is None for bands with too few methods (use the hand-written rate there).
@@ -281,7 +300,7 @@ class CostModel:
                 boosted.setdefault(m["skill"], []).append(consuming_row(custom_row(m)))
         extra_methods = [m for m in extra_methods or [] if not m.get("consumes")]
         if use_wiki:
-            rows = _load_wiki_rates(members) + [custom_row(m) for m in extra_methods]
+            rows = [slayer_gated(r) for r in _load_wiki_rates(members) + [custom_row(m) for m in extra_methods]]
             rows, replaced = replaced_by_sims(rows)
             capped = [(r, why) for r in rows if (why := limited_activity(r))]
             rows = [r for r in rows if not limited_activity(r)]
