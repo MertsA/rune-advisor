@@ -150,7 +150,7 @@ def test_a_salve_amulet_can_make_an_undead_spot_cheaper_to_hold():
 
 
 def test_a_known_special_attack_is_damage_and_an_antisanguine_blunts_it():
-    """The sanguine creeper's floor burst (1,114 after every 5 attacks, through prayers) is taken on top of its
+    """The sanguine creeper's floor burst (771 in place of every sixth attack, through prayers) is taken beside its
     attacks; an antisanguine potion held, or one the player can make, takes its share off as a setup of its own."""
     from rune_advisor.mechanics import combat, sustain
     from rune_advisor.models import PlayerState, Quest, QuestStatus, Skill
@@ -167,7 +167,7 @@ def test_a_known_special_attack_is_damage_and_an_antisanguine_blunts_it():
     bare = player()
     plain = sustain.setups(bare, creeper, 1000)
     atk = sustain.attack(bare, creeper)
-    burst = 1114 / (5 * atk.interval)
+    burst = 771 / (6 * atk.interval)  # in place of every sixth attack, as measured
     assert all(any("special attack" in u for u in s.using) for s in plain)
     assert min(s.damage for s in plain) >= burst  # prayers don't touch it
     assert not any("special attack" in u for s in sustain.setups(bare, bogolin, 1000) for u in s.using)
@@ -180,7 +180,9 @@ def test_a_known_special_attack_is_damage_and_an_antisanguine_blunts_it():
     with_potion = [s for s in sustain.setups(holder, creeper, 1000) if s.dose_item]
     without = [s for s in sustain.setups(holder, creeper, 1000) if not s.dose_item]
     assert len(with_potion) == len(without) > 0
-    assert min(s.damage for s in without) - min(s.damage for s in with_potion) == pytest.approx(0.4 * burst)
+    # The potion takes 40% off the burst and off the creeper's ordinary attacks too (measured).
+    least = lambda ss: min(ss, key=lambda s: s.damage)  # noqa: E731
+    assert least(with_potion).damage == pytest.approx(0.6 * least(without).damage)
     # Drinking it costs backpack slots: the upkeep takes it where the food it saves is more.
     keep = sustain.upkeep(holder, creeper, 1000, 100)
     assert keep.setup.dose_item == "Super antisanguine" and keep.trips > 0

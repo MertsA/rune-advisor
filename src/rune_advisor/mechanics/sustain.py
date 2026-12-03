@@ -30,8 +30,8 @@ What comes back (each needs what the wiki says it needs; `Setup` lists the ones 
   kill built (9% a global cooldown) that the rotation didn't spend (REGENERATE_KEPT, assumed half);
 - a bone necklace with the bonecrusher: prayer points per bone the kill drops (twisted bird skull 50; split
   dragontooth 50/100/100 and demon horn 50/100/150 for ordinary/big/dragon-class bones).
-Special attacks the wiki gives a figure for (SPECIALS: the sanguine crawler's and creeper's floor burst, 1,114
-through protection prayers after every 5 attacks) are damage on top, assumed taken (stepping off it isn't modelled).
+Special attacks with a known figure (SPECIALS: the sanguine crawler's and creeper's floor burst, through
+protection prayers in place of every sixth attack; measured) are damage on top, assumed taken (stepping off it isn't modelled).
 An antisanguine potion (ANTISANGUINE: 20%, super and extreme 40% off those specials, a dose per 6 or 12 minutes) is
 a setup of its own where the monster has such a special: held doses, else made by an ironman who can (level and
 quest), its doses as backpack slots. Specials the wiki only names (the sanguine werewolf's stacking bleed, the
@@ -92,7 +92,12 @@ REGENERATE_KEPT = 0.5  # assumption: the share of the adrenaline a kill builds t
 REGENERATE_SHARE = 0.002  # of max life points per 1% adrenaline
 REGENERATE_GAP_SECONDS = 3.0  # the gap between kills it needs (it can't be used in combat)
 # Special attacks: {monster page: (damage, after every N attacks, what reduces it)}; they pass protection prayers.
-SPECIALS = {"Sanguine crawler": (1114, 5, "antisanguine"), "Sanguine creeper": (1114, 5, "antisanguine")}
+# The burst takes the sixth attack's place. Measured on the beta, 2026-12-03, on creepers: 771 each time (the wiki
+# says 1,114, "reduced by tank armour": the player wore a mix), 463 = 60% with a super antisanguine.
+SPECIALS = {"Sanguine crawler": (771, 5, "antisanguine"), "Sanguine creeper": (771, 5, "antisanguine")}
+# Monsters whose ordinary attacks the potion blunts as well (creepers: hits of 347-495 under a protection prayer
+# fell to 211-294 with a super antisanguine, the same 40%; crawlers assumed alike).
+SANGUINE_ATTACKS = {"Sanguine crawler", "Sanguine creeper"}
 # Damage a monster deals to the player when it dies: {page: (mean life points, what reduces it)}. Measured.
 DEATH_HITS = {"Sanguine bogolin": (280.0, "antisanguine")}
 # How many attack at once where that was counted in game (else the spot's AoE factor stands in).
@@ -268,7 +273,8 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     # A special with a known figure, a second, from each attacker; with and without the potion that blunts it.
     page = monster.get("page") or ""
     special = SPECIALS.get(page)
-    burst = special[0] / (special[1] * atk.interval) if special else 0.0
+    burst = special[0] / ((special[1] + 1) * atk.interval) if special else 0.0
+    ordinary = special[1] / (special[1] + 1) if special else 1.0  # the attacks the special doesn't replace
     # A hit at each death, a second of fighting: the kills an hour over the share of the hour spent fighting.
     death = DEATH_HITS.get(page)
     dying = 0.0
@@ -280,7 +286,8 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     attackers = max(attackers, ATTACKERS.get(page, 0.0))
     for overhead, aspect, drunk in product(overheads, aspects, (False, True) if potion else (False,)):
         attackers = min(MAX_ATTACKERS, max(1.0, attackers))
-        s = Setup(healing=regen + sum(h for _, h in own) + regenerate, damage=atk.per_second * attackers,
+        s = Setup(healing=regen + sum(h for _, h in own) + regenerate,
+                  damage=atk.per_second * attackers * ordinary * (1 - potion[1] if drunk and page in SANGUINE_ATTACKS else 1.0),
                   drain=extra_drain)  # a damage prayer on beside the overhead (combat.Buff)
         s.using += [*extra_using] + [name for name, _ in own] + (["Regenerate between kills"] if regenerate else [])
         landed = atk.per_hit
