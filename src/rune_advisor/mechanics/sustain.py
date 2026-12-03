@@ -130,6 +130,11 @@ BLEEDS = {"Sanguine werewolf": (265.0, 3, "magic", "antisanguine")}
 # 108-327): ~0.8 on average. ASSUMED for monsters not measured: a strength of 0.4 of the largest max hit (between
 # the two). An antipoison's dose stops it for its minutes (each potion's page); the anti-poison totem (Daemonheim
 # Rewards, pocket slot) for good.
+# Getting poisoned takes a landed hit and luck (the user: the spider "took forever", the marauders were quick): the
+# marauders' 4th landed hit did it, with several on the player, the spider's 7th, over 70 seconds of mostly misses.
+# ASSUMED 1 in 6 landed hits (a player's weapon poison is 1 in 8); a poisoning then runs its 18 hits. So the share
+# of the fight spent poisoned follows how often the monster lands.
+POISON_CHANCE, POISON_HITS = 1 / 6, 18
 POISON_STRENGTH = {"Exiled kalphite marauder": 75.0, "Poison spider": 300.0}
 POISON_SHARE, POISON_HIT, POISON_SECONDS = 0.40, 0.8, 9.6
 ANTIPOISONS = (("Antipoison++", 12), ("Super antipoison", 6), ("Antipoison", 3))
@@ -309,13 +314,18 @@ def antipoison(player: PlayerState) -> tuple[str, float, bool] | None:
     return name, 1 / (minutes * 60), True
 
 
-def poison_taken(monster: dict) -> float:
+def poison_taken(monster: dict, landed_per_second: float | None = None) -> float:
     """Life points a second a poisonous monster's poison takes (measured for a few, else assumed: POISON_SHARE)."""
     if not monster.get("is_poisonous"):
         return 0.0
     top = max(monster.get(f"{s}_max_hit") or 0 for s in ("melee", "ranged", "magic"))
     strength = POISON_STRENGTH.get(monster.get("page") or "", POISON_SHARE * top)
-    return strength * POISON_HIT / POISON_SECONDS
+    full = strength * POISON_HIT / POISON_SECONDS
+    if landed_per_second is None:  # while poisoned
+        return full
+    # Waiting 1 / rate for a poisoning that then lasts its hits: the share of the time it is running.
+    lasting = landed_per_second * POISON_CHANCE * POISON_HITS * POISON_SECONDS
+    return full * lasting / (1 + lasting)
 
 
 def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float = 0.0, armour: float = 0.0,
@@ -338,7 +348,8 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     if prayer_level >= SOUL_SPLIT["level"] and _done(player, SOUL_SPLIT["quest"]):
         overheads.append(("soul split", None))
     bleeding = bleed[0] / (bleed[1] * TICK_SECONDS) * (1 - tank_reduction(worn)) if bleed else 0.0
-    poisoned = poison_taken(monster)
+    poisoned = poison_taken(monster, atk.hit_chance / atk.interval
+                            * min(MAX_ATTACKERS, max(1.0, attackers, ATTACKERS.get(page, 0.0))))
     cure = antipoison(player) if poisoned else None
     aspects = ["none"]
     if _done(player, ASPECT_QUEST):

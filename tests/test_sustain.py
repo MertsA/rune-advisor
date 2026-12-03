@@ -259,9 +259,14 @@ def test_poison_is_taken_or_stopped_by_an_antipoison_or_the_totem():
     took = sustain.poison_taken(snake)
     assert took == pytest.approx(0.4 * MONSTER["melee_max_hit"] * 0.8 / 9.6)
     assert sustain.poison_taken({**snake, "page": "Poison spider"}) == pytest.approx(300 * 0.8 / 9.6) and sustain.poison_taken(MONSTER) == 0
+    # It takes a landed hit and a 1 in 6 chance: a monster that rarely lands poisons for less of the fight.
+    often, rarely = sustain.poison_taken(snake, 1.0), sustain.poison_taken(snake, 0.01)
+    assert rarely < often < took and often == pytest.approx(took * 28.8 / 29.8)
     bare = sustain.setups(_player(), snake, 1000)
     plain = sustain.setups(_player(), MONSTER, 1000)[0].damage
-    assert {round(s.damage - plain, 6) for s in bare} == {0.0, round(took, 6)}
+    atk = sustain.attack(_player(), snake)
+    part = sustain.poison_taken(snake, atk.hit_chance / atk.interval)
+    assert {round(s.damage - plain, 6) for s in bare} == {0.0, round(part, 6)}
     cured = next(s for s in bare if s.carried)
     assert cured.carried == [("Antipoison", 1 / 180, True)]  # none held: plain antipoison, made
     held = sustain.setups(_player(bank={"Antipoison++ (4)": 5}), snake, 1000)
