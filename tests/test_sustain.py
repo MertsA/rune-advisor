@@ -236,3 +236,34 @@ def test_armour_class_moves_the_monsters_hit_chance_and_tank_armour_its_damage()
     worn = sustain.attack(p, magic, armour=1000, worn=power)
     assert worn.hit_chance == pytest.approx(bare.hit_chance * 70 / 60) and worn.max_hit == bare.max_hit
     assert sustain.attack(p, magic, armour=1000, worn=tank).max_hit < bare.max_hit
+
+
+def test_a_werewolfs_bleed_is_magic_damage_the_potion_blunts():
+    """Measured on the beta: ~265 every 3 ticks whatever the stacks, through Protect from Melee, halved by a prayer
+    against magic, 40% off under a super antisanguine."""
+    wolf = {"page": "Sanguine werewolf", "life_points": 45_000, "attack_rate": 4, "melee_max_hit": 1800,
+            "melee_accuracy": 2358, "primary_attack_style": "melee"}
+    p = _player(bank={"Super antisanguine (4)": 100}, Prayer=70)
+    by = {tuple(s.using): s for s in sustain.setups(p, wolf, 1000)}
+    bleed = 265 / 1.8
+    note = "its bleed taken (~265 every 3 ticks, measured)"
+    hits = sustain.attack(p, wolf).per_second
+    assert by[(note,)].damage == pytest.approx(hits + bleed)
+    assert by[("Protect from Melee", note)].damage == pytest.approx(hits / 2 + bleed)
+    assert by[("Protect from Magic", note)].damage == pytest.approx(hits + bleed / 2)
+    assert by[("Protect from Melee", note, "Super antisanguine")].damage == pytest.approx(hits / 2 + bleed * 0.6)
+
+
+def test_poison_is_taken_or_stopped_by_an_antipoison_or_the_totem():
+    snake = {**MONSTER, "is_poisonous": True}
+    took = sustain.poison_taken(snake)
+    assert took == pytest.approx(0.1 * MONSTER["melee_max_hit"] / 10) and sustain.poison_taken(MONSTER) == 0
+    bare = sustain.setups(_player(), snake, 1000)
+    plain = sustain.setups(_player(), MONSTER, 1000)[0].damage
+    assert {round(s.damage - plain, 6) for s in bare} == {0.0, round(took, 6)}
+    cured = next(s for s in bare if s.carried)
+    assert cured.carried == [("Antipoison", 1 / 180, True)]  # none held: plain antipoison, made
+    held = sustain.setups(_player(bank={"Antipoison++ (4)": 5}), snake, 1000)
+    assert next(s for s in held if s.carried).carried == [("Antipoison++", 1 / 720, False)]
+    totem = sustain.setups(_player(bank={"Anti-poison totem": 1}), snake, 1000)
+    assert all("Anti-poison totem" in s.using and not s.carried and s.damage == pytest.approx(plain) for s in totem)

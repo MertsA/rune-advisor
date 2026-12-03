@@ -118,6 +118,17 @@ ATTACKERS = {"Sanguine bogolin": 3.5}
 ANTISANGUINE = (("Extreme antisanguine", 0.4, 12, 85, "Heralds of Crimson"),
                 ("Super antisanguine", 0.4, 6, 55, "Heralds of Crimson"),
                 ("Antisanguine", 0.2, 6, 15, "Hearts of Sanguine"))
+# A bleed that runs while the monster is fought (measured on the beta, 2026-12-03, runs W1-W4): (damage a tick of
+# the bleed, ticks between them, the style it is dealt as, what blunts it). A sanguine werewolf's: ~265 (190-340)
+# every 3 ticks from its first hit until ~12 ticks after its last, the same at 1 stack as at 7; untouched by
+# Protect from Melee, halved by Deflect Magic, 40% off under a super antisanguine (which leaves its melee hits alone).
+BLEEDS = {"Sanguine werewolf": (265.0, 3, "magic", "antisanguine")}
+# A poisonous monster (the infobox's flag): the Poison page gives no figure per monster, only that poison strikes
+# every 10 seconds. ASSUMED: a tenth of its largest max hit each time. An antipoison's dose stops it for its
+# minutes (each potion's page); the anti-poison totem (Daemonheim Rewards, pocket slot) for good.
+POISON_SHARE, POISON_SECONDS = 0.10, 10.0
+ANTIPOISONS = (("Antipoison++", 12), ("Super antipoison", 6), ("Antipoison", 3))
+ANTIPOISON_TOTEM = "Anti-poison totem"
 SUPPLY_SLOTS = 24  # assumption: backpack slots given to food and potions
 BANK_TRIP_SECONDS = 90.0  # assumption: there and back
 # An ironman's supplies are made by hand: seconds each (assumptions, until the gatherer's own costs are used here;
@@ -242,6 +253,7 @@ class Setup:
     doses: float = 0.0  # doses a second of another potion carried for the fight (an antisanguine)
     dose_item: str | None = None
     dose_made: bool = False  # not in the bank: an ironman makes them
+    carried: list[tuple[str, float, bool]] = field(default_factory=list)  # further potions: (item, doses a second, made)
 
     @property
     def food(self) -> float:
@@ -280,6 +292,26 @@ def antisanguine(player: PlayerState) -> tuple[str, float, float, bool] | None:
     return None
 
 
+def antipoison(player: PlayerState) -> tuple[str, float, bool] | None:
+    """(what stops poison, doses a second, whether it has to be made): the totem when owned (no doses), else the
+    longest antipoison held, else plain antipoison made."""
+    if player.holdings.get(ANTIPOISON_TOTEM):
+        return ANTIPOISON_TOTEM, 0.0, False
+    for name, minutes in ANTIPOISONS:
+        if any(player.holdings.get(f"{name} ({d})") for d in range(1, 7)):
+            return name, 1 / (minutes * 60), False
+    name, minutes = ANTIPOISONS[-1]
+    return name, 1 / (minutes * 60), True
+
+
+def poison_taken(monster: dict) -> float:
+    """Life points a second a poisonous monster's poison takes (ASSUMED size, see POISON_SHARE)."""
+    if not monster.get("is_poisonous"):
+        return 0.0
+    top = max(monster.get(f"{s}_max_hit") or 0 for s in ("melee", "ranged", "magic"))
+    return POISON_SHARE * top / POISON_SECONDS
+
+
 def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float = 0.0, armour: float = 0.0,
            bones: list[str] = (), style: str | None = None, ability_damage: float = 0.0, attackers: float = 1.0,
            gap_seconds: float = 0.0, extra_drain: float = 0.0, extra_using: tuple[str, ...] = (),
@@ -290,11 +322,18 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     if atk is None:
         return []
     prayer_level, magic = player.level("Prayer"), player.level("Magic")
-    overheads = ["none"]
-    if prayer_level >= PROTECT_LEVEL.get(atk.style, 999):
-        overheads.append("protect")
+    page = monster.get("page") or ""
+    bleed = BLEEDS.get(page)
+    overheads = [("none", None)]
+    # A protection prayer against the monster's attacks, or against its bleed where that is another style's damage.
+    for against in dict.fromkeys([atk.style, *([bleed[2]] if bleed else [])]):
+        if prayer_level >= PROTECT_LEVEL.get(against, 999):
+            overheads.append(("protect", against))
     if prayer_level >= SOUL_SPLIT["level"] and _done(player, SOUL_SPLIT["quest"]):
-        overheads.append("soul split")
+        overheads.append(("soul split", None))
+    bleeding = bleed[0] / (bleed[1] * TICK_SECONDS) * (1 - tank_reduction(worn)) if bleed else 0.0
+    poisoned = poison_taken(monster)
+    cure = antipoison(player) if poisoned else None
     aspects = ["none"]
     if _done(player, ASPECT_QUEST):
         aspects += [name for name, a in (("vampyrism", VAMPYRISM), ("penance", PENANCE)) if magic >= a["level"]]
@@ -310,7 +349,6 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     per_kill, necklace = bone_prayer(player, list(bones))
     out = []
     # A special with a known figure, a second, from each attacker; with and without the potion that blunts it.
-    page = monster.get("page") or ""
     special = SPECIALS.get(page)
     burst = special[0] * (1 - tank_reduction(worn)) / ((special[1] + 1) * atk.interval) if special else 0.0
     ordinary = special[1] / (special[1] + 1) if special else 1.0  # the attacks the special doesn't replace
@@ -320,25 +358,31 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     if death and kill_seconds > 0:
         dying = death[0] * (kills_per_hour / 3600 / min(1.0, kill_seconds * kills_per_hour / 3600)
                             if kills_per_hour else 1 / kill_seconds)
-    blunted = {x[2] for x in (special,) if x} | {x[1] for x in (death,) if x}
+    blunted = {x[2] for x in (special,) if x} | {x[1] for x in (death,) if x} | {x[3] for x in (bleed,) if x}
     potion = antisanguine(player) if "antisanguine" in blunted else None
     attackers = max(attackers, ATTACKERS.get(page, 0.0))
-    for overhead, aspect, drunk in product(overheads, aspects, (False, True) if potion else (False,)):
+    cures = (False,) if not poisoned else (True,) if cure[1] == 0 else (False, True)  # an owned totem is just worn
+    for (overhead, against), aspect, drunk, cured in product(overheads, aspects, (False, True) if potion else (False,),
+                                                            cures):
         attackers = min(MAX_ATTACKERS, max(1.0, attackers))
         s = Setup(healing=regen + sum(h for _, h in own) + regenerate,
                   damage=atk.per_second * attackers * ordinary * (1 - potion[1] if drunk and page in SANGUINE_ATTACKS else 1.0),
                   drain=extra_drain)  # a damage prayer on beside the overhead (combat.Buff)
         s.using += [*extra_using] + [name for name, _ in own] + (["Regenerate between kills"] if regenerate else [])
         landed = atk.per_hit
+        bled = bleeding * (1 - potion[1] if drunk else 1.0)
         if overhead == "protect":
             blocked = PROTECT_REDUCTION
-            s.using.append(f"Protect from {atk.style.title()}")
+            s.using.append(f"Protect from {against.title()}")
             if devotion:
                 up = DEVOTION["seconds"] / DEVOTION["cooldown"]
                 blocked += (1 - PROTECT_REDUCTION) * up
                 s.using.append("Devotion on cooldown")
-            s.damage *= 1 - blocked
-            landed *= 1 - PROTECT_REDUCTION
+            if against == atk.style:
+                s.damage *= 1 - blocked
+                landed *= 1 - PROTECT_REDUCTION
+            if bleed and against == bleed[2]:
+                bled *= 1 - blocked
             s.drain += PROTECT_DRAIN
         elif overhead == "soul split":
             s.using.append("Soul Split")
@@ -361,6 +405,16 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
         if dying:
             s.damage += dying * (1 - potion[1] if drunk else 1.0)
             s.using.append(f"a hit of ~{death[0]:.0f} at each death (measured)")
+        if bled:
+            s.damage += bled
+            s.using.append(f"its bleed taken (~{bleed[0]:.0f} every {bleed[1]} ticks, measured)")
+        if poisoned and cured:
+            s.using.append(cure[0])
+            if cure[1]:
+                s.carried.append((cure[0], cure[1], cure[2]))
+        elif poisoned:
+            s.damage += poisoned
+            s.using.append(f"its poison taken (ASSUMED ~{poisoned * POISON_SECONDS:.0f} every {POISON_SECONDS:.0f} s)")
         if drunk:
             s.using.append(potion[0])
             s.doses, s.dose_item, s.dose_made = potion[2], potion[0], potion[3]
@@ -431,18 +485,21 @@ def upkeep(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     def slots(s: Setup) -> tuple[float, float]:
         return s.food * 3600 * fighting / heal, s.potions * 3600 * fighting / (4 * dose)
 
-    def other(s: Setup) -> float:  # four-dose potions an hour of the setup's own potion (an antisanguine)
-        return s.doses * 3600 * fighting / 4
+    def other(s: Setup) -> float:  # four-dose potions an hour of the setup's own potions (antisanguine, antipoison)
+        return (s.doses + sum(d for _, d, _ in s.carried)) * 3600 * fighting / 4
+
+    def to_make(s: Setup) -> float:  # of those, the ones an ironman has to make
+        return ((s.doses if s.dose_made else 0.0) + sum(d for _, d, m in s.carried if m)) * 3600 * fighting / 4
 
     def load(s: Setup) -> float:  # backpack slots, and for an ironman the making, in trip-equivalents
-        made = other(s) * IRONMAN_POTION_SECONDS / BANK_TRIP_SECONDS * SUPPLY_SLOTS if s.dose_made and player.ironman else 0
+        made = to_make(s) * IRONMAN_POTION_SECONDS / BANK_TRIP_SECONDS * SUPPLY_SLOTS if player.ironman else 0
         return sum(slots(s)) + other(s) + made
 
     best = min(options, key=load)
     foods, pots = slots(best)
     # The combat potion and the setup's own ride in the same backpack.
     trips = (foods + pots + extra_doses * fighting / 4 + other(best)) / SUPPLY_SLOTS
-    making = other(best) * IRONMAN_POTION_SECONDS / 3600 if best.dose_made and player.ironman else 0.0
+    making = to_make(best) * IRONMAN_POTION_SECONDS / 3600 if player.ironman else 0.0
     if player.ironman:
         # The bank's own food and potions come first: nothing is made while they last STOCK_HOURS.
         held_lp = sum(FOOD[f] * n for f in FOOD if (n := player.holdings.get(f)))

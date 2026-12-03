@@ -84,6 +84,13 @@ UNLOCKS: tuple[Unlock, ...] = (
            "levels of accuracy, 300 prayer points a minute", quests=("The Temple at Senntisten",),
            levels={"Prayer": 95}, affects=COMBAT_SKILLS, weight=0.5,
            notes=("measured on training spots; the curses' drain on the enemy and boss kill rates aren't counted",)),
+    Unlock("antipoison_totem", "Buy the anti-poison totem",
+           "Anti-poison totem: worn in the pocket slot, no monster's poison takes hold (Vorkath's and toxic pools "
+           "excepted): no antipoison doses to carry or make",
+           levels={"Dungeoneering": 60, "Herblore": 70}, buy=(44_000, TOKENS), items=("Anti-poison totem",),
+           affects=COMBAT_SKILLS, weight=0.0,
+           notes=("measured on training spots against poisonous monsters; the size of their poison is assumed, and "
+                  "the pocket slot's other uses aren't weighed",)),
     Unlock("aspects", "Finish Desert Treasure for the Vampyrism and Penance aspects",
            "Ancient Magicks: Vampyrism (Magic 69) heals 5% of damage dealt, Penance (Magic 67) restores 5% of damage "
            "taken as prayer points; 12 minutes a cast, one aspect at a time: the first passive healing most accounts get",

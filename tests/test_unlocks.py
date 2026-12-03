@@ -85,7 +85,7 @@ def test_slayer_points_are_halved_before_smoking_kills():
 
 
 def test_track_values_an_unmodelled_unlock_at_the_users_unlock_value():
-    p = _player(done=tuple(QUESTS), sets=tuple(SETS), bank={"Bonecrusher": 1, "Charming imp": 1,
+    p = _player(done=tuple(QUESTS), sets=tuple(SETS), bank={"Bonecrusher": 1, "Charming imp": 1, "Anti-poison totem": 1,
                                                              "Twisted bird skull necklace": 1}, Agility=1, Necromancy=99)
     p.skills["Agility"] = Skill("Agility", 29, xp_at("Agility", 29))
     ctx = Context(player=p, cost=CostModel.default(use_wiki=False), unlock_value_hours=3.0)
@@ -274,3 +274,28 @@ def test_a_specific_weakness_needs_that_kind_of_weapon():
     assert combat.fitted_loadout(p, "ranged", combat.REFERENCE).slots["2h weapon"].name == "Eldritch crossbow"
     assert combat.fitted_loadout(p, "ranged", tough).slots["2h weapon"].name == "Zaryte bow"
     assert combat.fitted_loadout(p, "ranged", {**tough, "weakness": ["bolts"]}).slots["2h weapon"].name == "Eldritch crossbow"
+
+
+def test_weapon_passives_count_against_their_targets_and_poison_needs_a_target_that_takes_it():
+    from rune_advisor.gear import Loadout, _item
+    from rune_advisor.mechanics import combat
+
+    mage = {"life_points": 10_000, "armour": 1000, "defence_level": 70, "susceptible_to": ["hexhunter"]}
+    bow = Loadout("ranged", {"2h weapon": _item("Hexhunter bow")})
+    assert combat.target_bonus(bow, mage) == (1.125, 1.0, 0.10)
+    assert combat.target_bonus(bow, {**mage, "susceptible_to": ["inquisitor"]}) == (1.0, 1.0, 0.0)
+    # Darklight: 1.5 + ((Attack + Strength) / 2 - 2 x Defence) / 100, held to 1.5 - 2.49.
+    demon = {"life_points": 10_000, "armour": 500, "defence_level": 30, "susceptible_to": ["demon slayer"]}
+    blade = Loadout("melee", {"main hand weapon": _item("Darklight")})
+    p = _player(Attack=90, Strength=90)
+    assert combat.target_bonus(blade, demon, p)[0] == pytest.approx(1.5 + (90 - 60) / 100)
+    assert combat.target_bonus(blade, {**demon, "defence_level": 90}, p)[0] == pytest.approx(1.5)
+    assert combat.target_bonus(blade, demon, p)[2] == 0.35
+
+    poisoner = _player(bank={"Weapon poison++ (4)": 100}, Attack=90, Strength=90)
+    buff = combat.weapon_poison(poisoner, demon)
+    assert buff.using == ("Weapon poison++",) and buff.poison == pytest.approx(0.30 * 0.975) and buff.doses == 5
+    assert combat.weapon_poison(poisoner, {**demon, "susceptible_to_poison": False}) is None
+    assert combat.weapon_poison(_player(), demon) is None
+    assert combat.fitted_dps(poisoner, "melee", demon, buff=buff) > combat.fitted_dps(poisoner, "melee", demon)
+    assert len(combat.buffs(poisoner, "melee", demon)) == 2 * len(combat.buffs(poisoner, "melee", {**demon, "susceptible_to_poison": False}))

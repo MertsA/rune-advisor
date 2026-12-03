@@ -31,6 +31,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import re
 from dataclasses import dataclass
@@ -117,6 +118,27 @@ TARGET_BONUS: dict[str, tuple[str, float, float]] = {
     "Salve amulet": ("undead slayer", 0.15, 0.15),
     "Salve amulet (e)": ("undead slayer", 0.20, 0.20),
 }
+# Weapons and ammunition with a passive against a kind of target: (susceptibility, extra damage, hit chance added),
+# each from the item's wiki page. The class weapons' enchantments (+5% damage) aren't read; Keris's hit chance is
+# without the desert amulet; the Gadderhammer's figure is its average (25%, 1 in 20 double). The other bane
+# ammunition is taken to work as dragonbane does (the page gives dragonbane's figures).
+WEAPON_BONUS: dict[str, tuple[str, float, float]] = {
+    "Hexhunter bow": ("hexhunter", 0.125, 0.10), "Augmented hexhunter bow": ("hexhunter", 0.125, 0.10),
+    "Inquisitor staff": ("inquisitor", 0.125, 0.10), "Augmented Inquisitor staff": ("inquisitor", 0.125, 0.10),
+    "Terrasaur maul": ("terrasaur", 0.125, 0.10), "Augmented terrasaur maul": ("terrasaur", 0.125, 0.10),
+    "Keris": ("keris", 0.33, 0.15),
+    "Balmung": ("balmung", 0.125, 0.0), "Augmented Balmung": ("balmung", 0.125, 0.0),
+    "Gadderhammer": ("gadderhammer", 0.2875, 0.0),
+    "Dragonbane arrow": ("dragon slayer", 0.40, 0.30), "Dragonbane bolts": ("dragon slayer", 0.40, 0.30),
+    "Jas dragonbane arrow": ("dragon slayer", 0.30, 0.20), "Jas demonbane arrow": ("demon slayer", 0.30, 0.20),
+    "Abyssalbane arrow": ("abyssal bane", 0.40, 0.30), "Abyssalbane bolts": ("abyssal bane", 0.40, 0.30),
+    "Basiliskbane arrow": ("basilisk bane", 0.40, 0.30), "Basiliskbane bolts": ("basilisk bane", 0.40, 0.30),
+    "Wallasalkibane arrow": ("wallasalki bane", 0.40, 0.30), "Wallasalkibane bolts": ("wallasalki bane", 0.40, 0.30),
+}
+# Silverlight and Darklight against demons (their pages): ability damage x (base + ((Attack + Strength) / 2 -
+# 2 x the demon's Defence) / 100), held between base and base + 0.99, and a hit chance buff.
+DEMON_BLADES = {"Silverlight": (1.25, 0.25), "Silverlight (dyed)": (1.25, 0.25), "Darklight": (1.50, 0.35)}
+DEMON_TAG = "demon slayer"
 
 
 # Havensilver weapons (greatsword, halberd, longswords, bolts, at any upgrade) against sanguine creatures, from the
@@ -136,10 +158,16 @@ def item_bonus(name: str) -> tuple[str, float, float, float] | None:
     if name.startswith("Havensilver "):
         return HAVENSILVER
     b = TARGET_BONUS.get(name)
-    return (*b, 0.0) if b else None
+    if b:
+        return (*b, 0.0)
+    if w := WEAPON_BONUS.get(name):
+        return w[0], w[1], 0.0, w[2]
+    if name in DEMON_BLADES:  # the damage depends on the fight: target_bonus works it out
+        return DEMON_TAG, DEMON_BLADES[name][0] - 1, 0.0, DEMON_BLADES[name][1]
+    return None
 
 
-def target_bonus(loadout, monster: dict | None) -> tuple[float, float, float]:
+def target_bonus(loadout, monster: dict | None, player: PlayerState | None = None) -> tuple[float, float, float]:
     """(damage multiplier, accuracy multiplier, hit chance added) of the worn items' bonuses against this target.
     A weapon's bonus counts once and only for what strikes (two Havensilver longswords are one bonus; an off-hand
     alone is none)."""
@@ -155,7 +183,13 @@ def target_bonus(loadout, monster: dict | None) -> tuple[float, float, float]:
             if slot not in STRIKING_SLOTS or b[0] in struck:
                 continue
             struck.add(b[0])
-        damage *= 1 + b[1]
+        extra = b[1]
+        if item.name in DEMON_BLADES and player is not None:
+            base = DEMON_BLADES[item.name][0]
+            scaled = base + ((player.level("Attack") + player.level("Strength")) / 2
+                             - 2 * (monster.get("defence_level") or 1)) / 100
+            extra = min(base + 0.99, max(base, scaled)) - 1
+        damage *= 1 + extra
         accuracy *= 1 + b[2]
         hit += b[3]
     return damage, accuracy, hit
@@ -196,6 +230,7 @@ class Buff:
     levels: tuple[tuple[str, int], ...] = ()  # (skill, levels) a potion adds, averaged over a dose
     drain: float = 0.0  # prayer points a second
     doses: float = 0.0  # potion doses an hour
+    poison: float = 0.0  # a weapon poison: the share of ability damage each poison hit deals
 
     def boost(self, skill: str) -> int:
         return dict(self.levels).get(skill, 0)
@@ -270,15 +305,48 @@ def combat_potion(player: PlayerState, style: str) -> Buff | None:
     return best[1] if best else None
 
 
-def buffs(player: PlayerState, style: str) -> list[Buff]:
-    """Every way to fight in a style: nothing, the damage prayer, the potion, both. The caller keeps the one that
-    pays once the prayer points and backpack slots it takes are counted (sustain.upkeep)."""
+# Weapon poison (the Poison page): while the buff is on, each hit has a 1 in 8 chance to poison the target, which
+# deals a poison hit at once: 20% of ability damage at tier 1 and 5 points more a tier, x 0.65-1.3 (0.975 on
+# average). Only those hits are counted: the slow ticks between (every 9.6 s) restart with each one. Two hits a
+# global cooldown as sustain assumes; a dose lasts 12 minutes (the +++ page; taken for every tier). Not for a target
+# immune to poison (the infobox's flag). Cinderbane gloves, Bik arrows and incense aren't modelled.
+WEAPON_POISONS = (("Weapon poison+++", 4), ("Weapon poison++", 3), ("Weapon poison+", 2), ("Weapon poison", 1))
+POISON_HITS_PER_SECOND = 2 / GCD_SECONDS / 8
+POISON_DOSE_MINUTES = 12
+
+
+def weapon_poison(player: PlayerState, monster: dict | None = None) -> Buff | None:
+    """The strongest weapon poison the player has for this fight (held for POTION_STOCK_HOURS, or named in
+    `combat_potions`), unless the target can't be poisoned."""
+    from ..level_boosts import _DOSE
+
+    if monster is not None and monster.get("susceptible_to_poison") is False:
+        return None
+    listed = set((getattr(player, "boosts", None) or {}).get("combat_potions") or ())
+    held: dict[str, int] = {}
+    for item, n in player.holdings.items():
+        if m := _DOSE.match(item):
+            held[m[1]] = held.get(m[1], 0) + n * int(m[2])
+    doses = 60 / POISON_DOSE_MINUTES
+    for name, tier in WEAPON_POISONS:
+        if name in listed or held.get(name, 0) >= doses * POTION_STOCK_HOURS:
+            return Buff((name,), doses=doses, poison=(0.20 + 0.05 * (tier - 1)) * 0.975)
+    return None
+
+
+def buffs(player: PlayerState, style: str, monster: dict | None = None) -> list[Buff]:
+    """Every way to fight in a style: nothing, the damage prayer, the potion, both, each with and without a weapon
+    poison. The caller keeps the one that pays once the prayer points and backpack slots it takes are counted
+    (sustain.upkeep)."""
     out = [NO_BUFF]
     prayer, potion = damage_prayer(player, style), combat_potion(player, style)
     out += [b for b in (prayer, potion) if b]
     if prayer and potion:
         out.append(Buff(prayer.using + potion.using, prayer.damage, prayer.accuracy_levels, potion.levels,
                         prayer.drain, potion.doses))
+    if poison := weapon_poison(player, monster):
+        out += [dataclasses.replace(b, using=b.using + poison.using, doses=b.doses + poison.doses, poison=poison.poison)
+                for b in out]
     return out
 
 
@@ -357,11 +425,11 @@ def dps(ad: float, acc: float, level: int, monster: dict, style: str, ability_le
 
 def loadout_dps(player: PlayerState, loadout, monster: dict | None = None, buff: Buff = NO_BUFF) -> float:
     ad, acc = loadout_stats(player, loadout, buff)
-    damage, accuracy, hit = target_bonus(loadout, monster)
+    damage, accuracy, hit = target_bonus(loadout, monster, player)
     form, conduit = weapon_form(loadout)
     return dps(ad * damage * buff.damage, acc * accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE,
                loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit, relic_options(player), hit,
-               weapon_attack(loadout))
+               weapon_attack(loadout)) + ad * buff.poison * POISON_HITS_PER_SECOND
 
 
 def weapon_attack(loadout) -> str:
@@ -529,7 +597,7 @@ def spot_upkeep(player: PlayerState, name: str, m: dict, style: str, d: float, k
              if item in sustain.BONE_CLASS and isinstance(chance, (int, float)) and chance >= 0.99]
     # Healing abilities heal a share of the damage they deal: ability damage with the target's bonus and the hit chance.
     ad, acc = loadout_stats(player, loadout, buff)
-    damage, accuracy, hit = target_bonus(loadout, m)
+    damage, accuracy, hit = target_bonus(loadout, m, player)
     dealt = ad * damage * buff.damage * hit_chance(acc * accuracy, m, style, hit, weapon_attack(loadout))
     return sustain.upkeep(player, m, d, kph, loadout.armour, bones, style, dealt, attackers=aoe, gap_seconds=overhead,
                           extra_drain=buff.drain, extra_doses=buff.doses, extra_using=buff.using, worn=loadout)
@@ -541,7 +609,7 @@ def best_buffed(player: PlayerState, name: str, m: dict, style: str, overhead: f
     most once upkeep is counted: a damage prayer and a potion are used where the kills they add outweigh the prayer
     potions and backpack slots they take."""
     best = None
-    for buff in buffs(player, style):
+    for buff in buffs(player, style, m):
         d = fitted_dps(player, style, m, buff=buff)
         if d <= 0:
             continue
