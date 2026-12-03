@@ -468,6 +468,8 @@ def _spot_gains(ctx: Context) -> dict[tuple[str, ...], tuple[str, str, float]]:
     for spot in sorted(spots):
         m = combat.monster(spot)
         tags = (m or {}).get("susceptible_to") or ()
+        if int((m or {}).get("slayer_level") or 0) > p.level("Slayer"):
+            continue  # a spot the player can't fight at yet says nothing about the weapon's worth now
         for items in sets:
             if combat.item_bonus(items[0].name)[0] not in tags:
                 continue
