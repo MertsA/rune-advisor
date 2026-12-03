@@ -102,7 +102,7 @@ TARGET_BONUS: dict[str, tuple[str, float, float]] = {
 
 # Havensilver weapons (greatsword, halberd, longswords, bolts, at any upgrade) against sanguine creatures, from the
 # wiki's Havensilver weapons page: the target takes 50% more damage and the attacker gets a 75% hit chance buff, read
-# here as added to the hit chance like the game's other hit chance buffs. (30% against the Ghrazi Blood Knights:
+# added to the hit chance (confirmed on the beta, 2026-12-03: a base greatsword read 100% where a bronze one read 41%). (30% against the Ghrazi Blood Knights:
 # not told apart.) It is the weapon's effect: counted once, for the weapon in hand or the bolts fired.
 HAVENSILVER = ("havensilver", 0.50, 0.0, 0.75)
 HAND_SLOTS = ("2h weapon", "main hand weapon", "off-hand weapon", "off-hand")

@@ -35,8 +35,11 @@ through protection prayers after every 5 attacks) are damage on top, assumed tak
 An antisanguine potion (ANTISANGUINE: 20%, super and extreme 40% off those specials, a dose per 6 or 12 minutes) is
 a setup of its own where the monster has such a special: held doses, else made by an ironman who can (level and
 quest), its doses as backpack slots. Specials the wiki only names (the sanguine werewolf's stacking bleed, the
-ravenous strigoi's life drain, the Ghrazi fight) and the unconfirmed damage sanguine bogolins are said to deal
-when they die aren't counted.
+ravenous strigoi's life drain, the Ghrazi fight) aren't counted.
+Measured on the beta, 2026-12-03 (private dev session notes): a sanguine bogolin hits the player when it dies
+(DEATH_HITS: ~280 on average over ten deaths, 60-510; protection prayers don't reduce it, an antisanguine does, and
+only being out of reach avoids it, which a melee monster closing in rarely allows: taken on every kill, the user's
+rule), and three to four of them attack at once in their village (ATTACKERS; the cap is MAX_ATTACKERS = 4).
 Every combination the player can use is a `Setup`; the caller picks the cheapest to supply (sustain_cost.py).
 
 `upkeep` turns the cheapest setup into what a training spot feels: the food and potions an hour as backpack slots,
@@ -90,6 +93,10 @@ REGENERATE_SHARE = 0.002  # of max life points per 1% adrenaline
 REGENERATE_GAP_SECONDS = 3.0  # the gap between kills it needs (it can't be used in combat)
 # Special attacks: {monster page: (damage, after every N attacks, what reduces it)}; they pass protection prayers.
 SPECIALS = {"Sanguine crawler": (1114, 5, "antisanguine"), "Sanguine creeper": (1114, 5, "antisanguine")}
+# Damage a monster deals to the player when it dies: {page: (mean life points, what reduces it)}. Measured.
+DEATH_HITS = {"Sanguine bogolin": (280.0, "antisanguine")}
+# How many attack at once where that was counted in game (else the spot's AoE factor stands in).
+ATTACKERS = {"Sanguine bogolin": 3.5}
 # Antisanguine potions, best first: (name, share of a sanguine special taken off, minutes a dose, Herblore level
 # to make it, quest; Heralds of Crimson only needs starting for the super potion: asked in full here).
 ANTISANGUINE = (("Extreme antisanguine", 0.4, 12, 85, "Heralds of Crimson"),
@@ -100,7 +107,7 @@ BANK_TRIP_SECONDS = 90.0  # assumption: there and back
 # An ironman's supplies are made by hand: seconds each (assumptions, until the gatherer's own costs are used here;
 # recommend/supplies.py already costs boss supplies that way). Other accounts buy them: no time counted.
 STOCK_HOURS = 20.0  # what the bank holds is free while it covers this many hours of the fight
-MAX_ATTACKERS = 3.0  # an area spot's speed-up over one target says several die together, not how many hit at once
+MAX_ATTACKERS = 4.0  # an area spot's speed-up over one target says several die together, not how many hit at once
 IRONMAN_FOOD_SECONDS = 12.0  # caught and cooked
 IRONMAN_POTION_SECONDS = 120.0  # a four-dose prayer potion: herb, secondary, mixing
 # The best fish a Cooking level cooks, for a player with no food in the bank.
@@ -259,9 +266,18 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     per_kill, necklace = bone_prayer(player, list(bones))
     out = []
     # A special with a known figure, a second, from each attacker; with and without the potion that blunts it.
-    special = SPECIALS.get(monster.get("page") or "")
+    page = monster.get("page") or ""
+    special = SPECIALS.get(page)
     burst = special[0] / (special[1] * atk.interval) if special else 0.0
-    potion = antisanguine(player) if special and special[2] == "antisanguine" else None
+    # A hit at each death, a second of fighting: the kills an hour over the share of the hour spent fighting.
+    death = DEATH_HITS.get(page)
+    dying = 0.0
+    if death and kill_seconds > 0:
+        dying = death[0] * (kills_per_hour / 3600 / min(1.0, kill_seconds * kills_per_hour / 3600)
+                            if kills_per_hour else 1 / kill_seconds)
+    blunted = {x[2] for x in (special,) if x} | {x[1] for x in (death,) if x}
+    potion = antisanguine(player) if "antisanguine" in blunted else None
+    attackers = max(attackers, ATTACKERS.get(page, 0.0))
     for overhead, aspect, drunk in product(overheads, aspects, (False, True) if potion else (False,)):
         attackers = min(MAX_ATTACKERS, max(1.0, attackers))
         s = Setup(healing=regen + sum(h for _, h in own) + regenerate, damage=atk.per_second * attackers,
@@ -296,9 +312,12 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
         if burst:
             s.damage += burst * attackers * (1 - potion[1] if drunk else 1.0)
             s.using.append(f"its special attack taken ({special[0]:,} every {special[1]} attacks)")
-            if drunk:
-                s.using.append(potion[0])
-                s.doses, s.dose_item, s.dose_made = potion[2], potion[0], potion[3]
+        if dying:
+            s.damage += dying * (1 - potion[1] if drunk else 1.0)
+            s.using.append(f"a hit of ~{death[0]:.0f} at each death (measured)")
+        if drunk:
+            s.using.append(potion[0])
+            s.doses, s.dose_item, s.dose_made = potion[2], potion[0], potion[3]
         out.append(s)
     return out
 

@@ -120,7 +120,7 @@ def test_upkeep_turns_missing_healing_into_lost_time():
                           style="necromancy", ability_damage=1500)
     assert easy.sustainable and easy.uptime == 1 and "sustained with Vengeful ghost" in easy.describe()
     # Several at once hit harder, up to a cap; a gap between kills lets Regenerate work.
-    assert sustain.upkeep(p, hard, 500, 100, attackers=50).setup.damage == pytest.approx(3 * keep.setup.damage)
+    assert sustain.upkeep(p, hard, 500, 100, attackers=50).setup.damage == pytest.approx(sustain.MAX_ATTACKERS * keep.setup.damage)
     assert sustain.upkeep(p, hard, 500, 100, gap_seconds=6).setup.healing > keep.setup.healing
     assert sustain.upkeep(p, {"life_points": 5}, 500, 100) is None
 
@@ -184,3 +184,30 @@ def test_a_known_special_attack_is_damage_and_an_antisanguine_blunts_it():
     # Drinking it costs backpack slots: the upkeep takes it where the food it saves is more.
     keep = sustain.upkeep(holder, creeper, 1000, 100)
     assert keep.setup.dose_item == "Super antisanguine" and keep.trips > 0
+
+
+def test_a_bogolin_hits_at_each_death_and_several_attack_at_once():
+    """Measured on the beta: a sanguine bogolin's death costs ~280 life points whatever prayer is on, an
+    antisanguine takes its share off, and three to four of them attack together."""
+    from rune_advisor.mechanics import combat, sustain
+    from rune_advisor.models import PlayerState, Skill
+    from rune_advisor.xp import xp_at
+
+    p = PlayerState(name="PlayerOne", members=True)
+    p.skills = {s: Skill(s, 90, xp_at(s, 90)) for s in ("Constitution", "Defence", "Prayer")}
+    p.inventories = {"BANK": {}}
+    m = combat.monster("Sanguine bogolin")
+    dps, kph = 1000.0, 300.0
+    atk = sustain.attack(p, m)
+    fighting = m["life_points"] / dps * kph / 3600
+    dying = 280 * kph / 3600 / fighting
+    plain = {tuple(s.using): s for s in sustain.setups(p, m, dps, kph)}
+    bare = next(s for u, s in plain.items() if not any("Protect" in x for x in u))
+    assert bare.damage == pytest.approx(atk.per_second * 3.5 + dying)
+    prayed = next(s for u, s in plain.items() if any("Protect" in x for x in u))
+    assert prayed.damage == pytest.approx(atk.per_second * 3.5 * 0.5 + dying)  # the prayer doesn't touch it
+    p.inventories["BANK"]["Super antisanguine (4)"] = 5
+    drunk = min((s for s in sustain.setups(p, m, dps, kph) if s.dose_item and not any("Protect" in x for x in s.using)),
+                key=lambda s: s.damage)
+    assert drunk.damage == pytest.approx(atk.per_second * 3.5 + 0.6 * dying)
+    assert sustain.MAX_ATTACKERS == 4
