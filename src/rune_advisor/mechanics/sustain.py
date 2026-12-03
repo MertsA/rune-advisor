@@ -30,6 +30,13 @@ What comes back (each needs what the wiki says it needs; `Setup` lists the ones 
   kill built (9% a global cooldown) that the rotation didn't spend (REGENERATE_KEPT, assumed half);
 - a bone necklace with the bonecrusher: prayer points per bone the kill drops (twisted bird skull 50; split
   dragontooth 50/100/100 and demon horn 50/100/150 for ordinary/big/dragon-class bones).
+Special attacks the wiki gives a figure for (SPECIALS: the sanguine crawler's and creeper's floor burst, 1,114
+through protection prayers after every 5 attacks) are damage on top, assumed taken (stepping off it isn't modelled).
+An antisanguine potion (ANTISANGUINE: 20%, super and extreme 40% off those specials, a dose per 6 or 12 minutes) is
+a setup of its own where the monster has such a special: held doses, else made by an ironman who can (level and
+quest), its doses as backpack slots. Specials the wiki only names (the sanguine werewolf's stacking bleed, the
+ravenous strigoi's life drain, the Ghrazi fight) and the unconfirmed damage sanguine bogolins are said to deal
+when they die aren't counted.
 Every combination the player can use is a `Setup`; the caller picks the cheapest to supply (sustain_cost.py).
 
 `upkeep` turns the cheapest setup into what a training spot feels: the food and potions an hour as backpack slots,
@@ -81,6 +88,13 @@ ADRENALINE_PER_SECOND = 9 / 1.8  # a basic ability's 9% each global cooldown
 REGENERATE_KEPT = 0.5  # assumption: the share of the adrenaline a kill builds that is left for Regenerate
 REGENERATE_SHARE = 0.002  # of max life points per 1% adrenaline
 REGENERATE_GAP_SECONDS = 3.0  # the gap between kills it needs (it can't be used in combat)
+# Special attacks: {monster page: (damage, after every N attacks, what reduces it)}; they pass protection prayers.
+SPECIALS = {"Sanguine crawler": (1114, 5, "antisanguine"), "Sanguine creeper": (1114, 5, "antisanguine")}
+# Antisanguine potions, best first: (name, share of a sanguine special taken off, minutes a dose, Herblore level
+# to make it, quest; Heralds of Crimson only needs starting for the super potion: asked in full here).
+ANTISANGUINE = (("Extreme antisanguine", 0.4, 12, 85, "Heralds of Crimson"),
+                ("Super antisanguine", 0.4, 6, 55, "Heralds of Crimson"),
+                ("Antisanguine", 0.2, 6, 15, "Hearts of Sanguine"))
 SUPPLY_SLOTS = 24  # assumption: backpack slots given to food and potions
 BANK_TRIP_SECONDS = 90.0  # assumption: there and back
 # An ironman's supplies are made by hand: seconds each (assumptions, until the gatherer's own costs are used here;
@@ -175,6 +189,9 @@ class Setup:
     healing: float = 0.0  # life points back a second, free
     drain: float = 0.0  # prayer points spent a second
     restore: float = 0.0  # prayer points back a second, free
+    doses: float = 0.0  # doses a second of another potion carried for the fight (an antisanguine)
+    dose_item: str | None = None
+    dose_made: bool = False  # not in the bank: an ironman makes them
 
     @property
     def food(self) -> float:
@@ -197,6 +214,20 @@ def style_heals(player: PlayerState, style: str | None, ability_damage: float, k
             lands = min(1.0, kill_seconds / over) if over and kill_seconds else 1.0
             out.append((name, share * ability_damage / every * lands))
     return out
+
+
+def antisanguine(player: PlayerState) -> tuple[str, float, float, bool] | None:
+    """(potion, share taken off, doses a second, whether it still has to be made) of the best antisanguine the
+    player holds, else the best they can make."""
+    held = {name for name, *_ in ANTISANGUINE if any(player.holdings.get(f"{name} ({d})") for d in range(1, 7))}
+    herblore = player.level("Herblore")
+    for name, share, minutes, level, quest in ANTISANGUINE:
+        if name in held:
+            return name, share, 1 / (minutes * 60), False
+    for name, share, minutes, level, quest in ANTISANGUINE:
+        if herblore >= level and _done(player, quest):
+            return name, share, 1 / (minutes * 60), True
+    return None
 
 
 def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float = 0.0, armour: float = 0.0,
@@ -227,7 +258,11 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     hits_dealt = HITS_PER_GCD / GCD_SECONDS  # a second
     per_kill, necklace = bone_prayer(player, list(bones))
     out = []
-    for overhead, aspect in product(overheads, aspects):
+    # A special with a known figure, a second, from each attacker; with and without the potion that blunts it.
+    special = SPECIALS.get(monster.get("page") or "")
+    burst = special[0] / (special[1] * atk.interval) if special else 0.0
+    potion = antisanguine(player) if special and special[2] == "antisanguine" else None
+    for overhead, aspect, drunk in product(overheads, aspects, (False, True) if potion else (False,)):
         attackers = min(MAX_ATTACKERS, max(1.0, attackers))
         s = Setup(healing=regen + sum(h for _, h in own) + regenerate, damage=atk.per_second * attackers,
                   drain=extra_drain)  # a damage prayer on beside the overhead (combat.Buff)
@@ -258,6 +293,12 @@ def setups(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
         if per_kill and s.drain:
             s.using.append(f"{necklace} with the bonecrusher")
             s.restore += per_kill * kills_per_hour / 3600
+        if burst:
+            s.damage += burst * attackers * (1 - potion[1] if drunk else 1.0)
+            s.using.append(f"its special attack taken ({special[0]:,} every {special[1]} attacks)")
+            if drunk:
+                s.using.append(potion[0])
+                s.doses, s.dose_item, s.dose_made = potion[2], potion[0], potion[3]
         out.append(s)
     return out
 
@@ -325,10 +366,18 @@ def upkeep(player: PlayerState, monster: dict, dps: float, kills_per_hour: float
     def slots(s: Setup) -> tuple[float, float]:
         return s.food * 3600 * fighting / heal, s.potions * 3600 * fighting / (4 * dose)
 
-    best = min(options, key=lambda s: sum(slots(s)))
+    def other(s: Setup) -> float:  # four-dose potions an hour of the setup's own potion (an antisanguine)
+        return s.doses * 3600 * fighting / 4
+
+    def load(s: Setup) -> float:  # backpack slots, and for an ironman the making, in trip-equivalents
+        made = other(s) * IRONMAN_POTION_SECONDS / BANK_TRIP_SECONDS * SUPPLY_SLOTS if s.dose_made and player.ironman else 0
+        return sum(slots(s)) + other(s) + made
+
+    best = min(options, key=load)
     foods, pots = slots(best)
-    trips = (foods + pots + extra_doses * fighting / 4) / SUPPLY_SLOTS  # the combat potion rides in the same backpack
-    making = 0.0
+    # The combat potion and the setup's own ride in the same backpack.
+    trips = (foods + pots + extra_doses * fighting / 4 + other(best)) / SUPPLY_SLOTS
+    making = other(best) * IRONMAN_POTION_SECONDS / 3600 if best.dose_made and player.ironman else 0.0
     if player.ironman:
         # The bank's own food and potions come first: nothing is made while they last STOCK_HOURS.
         held_lp = sum(FOOD[f] * n for f in FOOD if (n := player.holdings.get(f)))

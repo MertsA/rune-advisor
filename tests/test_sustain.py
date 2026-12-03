@@ -147,3 +147,40 @@ def test_a_salve_amulet_can_make_an_undead_spot_cheaper_to_hold():
     # Faster kills take less damage each and the bleeds heal more: less food per kill, more of the hour fighting.
     assert salve.food[1] / salve_kph < plain.food[1] / plain_kph and salve.uptime > plain.uptime
     assert salve_kph * salve.uptime > 1.1 * plain_kph * plain.uptime
+
+
+def test_a_known_special_attack_is_damage_and_an_antisanguine_blunts_it():
+    """The sanguine creeper's floor burst (1,114 after every 5 attacks, through prayers) is taken on top of its
+    attacks; an antisanguine potion held, or one the player can make, takes its share off as a setup of its own."""
+    from rune_advisor.mechanics import combat, sustain
+    from rune_advisor.models import PlayerState, Quest, QuestStatus, Skill
+    from rune_advisor.xp import xp_at
+
+    def player(bank=None, quests=(), **levels):
+        p = PlayerState(name="PlayerOne", members=True, ironman=True)
+        p.skills = {s: Skill(s, lvl, xp_at(s, lvl)) for s, lvl in {"Constitution": 80, "Defence": 80, **levels}.items()}
+        p.quests = {q: Quest(title=q, status=QuestStatus.COMPLETED, quest_points=1) for q in quests}
+        p.inventories = {"BANK": dict(bank or {})}
+        return p
+
+    creeper, bogolin = combat.monster("Sanguine creeper"), combat.monster("Sanguine bogolin")
+    bare = player()
+    plain = sustain.setups(bare, creeper, 1000)
+    atk = sustain.attack(bare, creeper)
+    burst = 1114 / (5 * atk.interval)
+    assert all(any("special attack" in u for u in s.using) for s in plain)
+    assert min(s.damage for s in plain) >= burst  # prayers don't touch it
+    assert not any("special attack" in u for s in sustain.setups(bare, bogolin, 1000) for u in s.using)
+    assert sustain.antisanguine(bare) is None
+
+    maker = player(quests=("Hearts of Sanguine",), Herblore=20)
+    assert sustain.antisanguine(maker) == ("Antisanguine", 0.2, pytest.approx(1 / 360), True)
+    holder = player(bank={"Super antisanguine (3)": 10})
+    assert sustain.antisanguine(holder)[:2] == ("Super antisanguine", 0.4) and not sustain.antisanguine(holder)[3]
+    with_potion = [s for s in sustain.setups(holder, creeper, 1000) if s.dose_item]
+    without = [s for s in sustain.setups(holder, creeper, 1000) if not s.dose_item]
+    assert len(with_potion) == len(without) > 0
+    assert min(s.damage for s in without) - min(s.damage for s in with_potion) == pytest.approx(0.4 * burst)
+    # Drinking it costs backpack slots: the upkeep takes it where the food it saves is more.
+    keep = sustain.upkeep(holder, creeper, 1000, 100)
+    assert keep.setup.dose_item == "Super antisanguine" and keep.trips > 0

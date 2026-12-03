@@ -104,6 +104,13 @@ def supplies(ctx: Context, monster_name: str, fight_hours: float, kills_per_hour
         lines, unknowns = [], []
         hours = _cover(s.food * seconds, held_food, made_food, "food", lines, unknowns) \
             + _cover(s.potions * seconds, held_doses, made_doses, "prayer", lines, unknowns)
+        if s.doses:  # the setup's own potion (an antisanguine): doses in the bank first, the rest made
+            need = s.doses * seconds
+            held = [(n, int(d["doses"]), k) for n, k in p.holdings.items()
+                    if (d := _DOSE.match(n)) and d["name"] == s.dose_item and k]
+            made = [(f"{s.dose_item} ({doses})", doses, *c) for doses in MADE_DOSES
+                    if (c := _unit_hours(ctx, f"{s.dose_item} ({doses})"))]
+            hours += _cover(need, held, made, s.dose_item, lines, unknowns)
         # A setup with something left uncosted is not cheaper for it: rank those after the fully costed ones.
         key = (bool(unknowns), hours, s.food + s.potions)
         if best is None or key < best[0]:
