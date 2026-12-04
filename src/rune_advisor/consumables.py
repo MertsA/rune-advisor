@@ -256,3 +256,47 @@ def with_boosts(player: PlayerState, option: Option) -> PlayerState:
         if key in player.__dict__:
             boosted.__dict__[key] = player.__dict__[key]
     return boosted
+
+
+def combat_rows(player: PlayerState) -> list[dict]:
+    """A "with <potion>" twin of each combat training spot for the combat potions the player could make and isn't
+    already counted as drinking (combat.makeable_potions): the spot rated again with the potion listed, where the
+    sim then drinks it (it kills more once its backpack slots are counted). The twin uses up the potion by the
+    hour, in the form Herblore makes it, so the planner costs the making down its real chain, net of what the
+    Herblore xp is worth (Context._boosted_run), and takes the twin only where that beats the plain spot.
+    Slayer assignments and boss kills aren't twinned."""
+    from .mechanics import combat
+
+    tries = combat.makeable_potions(player)
+    if not tries:
+        return []
+    plain = {(r["skill"], r["method"], r["level_min"]): r for r in combat.method_rows(player)}
+    rows, per_action = [], 1 / ACTIONS_PER_HOUR
+    for names in tries:
+        have = profile.boosts(player).get("combat_potions") or []
+        drinker = with_boosts(player, Option(", ".join(names), {"combat_potions": [*have, *names]}, {}))
+        for r in combat.method_rows(drinker):
+            base = plain.get((r["skill"], r["method"], r["level_min"]))
+            potion = r.get("potion")
+            if base is None or not potion or potion[0] not in names or \
+                    r["xp_per_hour"] < base["xp_per_hour"] * (1 + MIN_GAIN):
+                continue
+            form = combat.potion_form(potion[0], player)
+            if form is None:
+                continue
+            item, doses = form
+            consumes = {**(r.get("consumes") or {}), item: potion[1] / doses}
+            label = potion[0].lower()
+            rows.append({
+                **base, "method": f"{base['method']} with {label}", "xp_per_hour": r["xp_per_hour"],
+                "kills_per_hour": r.get("kills_per_hour"), "sustained": r.get("sustained"),
+                "consumes": consumes, "boost": label, "combat_potion": potion[0],
+                "assumptions": list(r.get("assumptions") or []) + [
+                    f"{potion[0]}: a dose every {60 / potion[1]:.0f} min, ~{potion[1] / doses:.1f} {item} an hour, made "
+                    f"for the purpose"],
+                "base_skill": base["skill"], "base_method": base["method"],
+                "recipe": {"output": base["method"], "variants": [{
+                    "output_qty": 1, "xp": r["xp_per_hour"] * per_action, "ticks": None,
+                    "materials": [[i, n * per_action] for i, n in consumes.items()]}]},
+            })
+    return rows

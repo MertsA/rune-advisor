@@ -246,6 +246,7 @@ class Buff:
     poison: float = 0.0  # a weapon poison: the share of ability damage each poison hit deals
     accuracy: float = 1.0  # an accuracy multiplier (a Slayer helmet on task)
     head: object = None  # a gear.Item that has to be worn on the head for it (a Slayer helmet not on the stand)
+    potion: tuple[str, float] | None = None  # the combat potion drunk (data/boosts.json's name) and its doses an hour
 
     def boost(self, skill: str) -> int:
         return dict(self.levels).get(skill, 0)
@@ -316,8 +317,55 @@ def combat_potion(player: PlayerState, style: str) -> Buff | None:
             continue
         rank = (sum(v for _, v in gains), -doses)
         if best is None or rank > best[0]:
-            best = (rank, Buff((b["label"],), levels=tuple(gains), doses=doses))
+            best = (rank, Buff((b["label"],), levels=tuple(gains), doses=doses, potion=(b["name"], doses)))
     return best[1] if best else None
+
+
+def potion_form(name: str, player: PlayerState | None = None) -> tuple[str, int] | None:
+    """(item, doses) of a potion as Herblore makes it ("Supreme overload potion (6)", "Overload (3)"), or None when
+    no recipe makes it; with `player`, only a recipe they can use now (its level, its recipe learned, its quests)."""
+    from ..recommend.catalogue import _usable, by_output
+
+    for doses in (6, 4, 3):
+        item = f"{name} ({doses})"
+        for r in by_output().get(item, ()):
+            if r["skill"] == "Herblore" and not r.get("conversion") and not r.get("facility") and \
+                    (player is None or (player.level("Herblore") >= r["level"] and _usable(r, player))):
+                return item, doses
+    return None
+
+
+def makeable_potions(player: PlayerState) -> list[list[str]]:
+    """Combat potions the player could make for a fight and isn't already counted as drinking (combat_potion: held
+    for POTION_STOCK_HOURS, or listed), as lists to try one at a time: the strongest that holds its boost (the
+    overloads), and each style's strongest that decays (an extreme, a super). Only the last step is checked here
+    (the potion's own recipe, level and learned recipe); whether its inputs can be had is the planner's to cost."""
+    from ..level_boosts import boosted, boosts
+
+    using = {b.potion[0] for style in DAMAGE_SKILL if (b := combat_potion(player, style)) and b.potion}
+    static, decaying = None, {}
+    for b in boosts():
+        if b.get("daily_minutes") or b.get("xp_per_level") or b["name"] in using:
+            continue
+        styles = [st for st in DAMAGE_SKILL if {DAMAGE_SKILL[st], ACCURACY_SKILL[st]} & set(b["skills"])]
+        if not styles or potion_form(b["name"], player) is None:
+            continue
+        for style in styles:
+            skill = DAMAGE_SKILL[style]
+            gain = boosted(player.level(skill), b) - player.level(skill) if skill in b["skills"] else 0
+            if gain <= 0:
+                continue
+            # Among equals the plainest: fewer skills boosted is fewer ingredients.
+            rank = (gain, -len(b["skills"]), b["name"])
+            if b["static"]:
+                if static is None or rank > static[0]:
+                    static = (rank, b["name"])
+            elif style not in decaying or rank > decaying[style][0]:
+                decaying[style] = (rank, b["name"])
+    out = [[static[1]]] if static else []
+    if decaying:
+        out.append(sorted({name for _, name in decaying.values()}))
+    return out
 
 
 # Weapon poison (the Poison page): while the buff is on, each hit has a 1 in 8 chance to poison the target, which
@@ -406,7 +454,7 @@ def buffs(player: PlayerState, style: str, monster: dict | None = None, on_task:
     out += [b for b in (prayer, potion) if b]
     if prayer and potion:
         out.append(Buff(prayer.using + potion.using, prayer.damage, prayer.accuracy_levels, potion.levels,
-                        prayer.drain, potion.doses))
+                        prayer.drain, potion.doses, potion=potion.potion))
     if poison := weapon_poison(player, monster):
         out += [dataclasses.replace(b, using=b.using + poison.using, doses=b.doses + poison.doses, poison=poison.poison)
                 for b in out]
@@ -781,6 +829,7 @@ def method_rows(player: PlayerState) -> list[dict]:
                                      *(u for u in buff.using if "on assignment" in u)],
                         sustained=keep.sustainable if keep is not None else None,
                         activity=g_row["method"], kills_per_hour=kph,
+                        **({"potion": list(buff.potion)} if buff.potion else {}),
                         # A best-case guide figure (Slayer's per-task maxima) stays one when re-rated.
                         figure=g_row.get("figure", "typical")))
     return rows

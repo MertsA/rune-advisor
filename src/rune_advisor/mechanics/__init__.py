@@ -97,4 +97,5 @@ def all_rows(player: PlayerState) -> list[dict]:
     # Consumable-boost twins of the simulated rocks and trees (the cost model keeps them apart: CostModel.boosted).
     from .. import consumables
     rows += consumables.boosted_rows(player)
+    rows += consumables.combat_rows(player)  # combat spots with a combat potion made for them
     return rows

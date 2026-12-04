@@ -950,9 +950,12 @@ class Gatherer:
                               unlock={skill: level})
         return None
 
-    def side_value(self, src: Source) -> float:
+    def side_value(self, src: Source, standing: frozenset[str] | None = None) -> float:
         """Hours per unit the source's by-products save: xp other goals want, and reputation still needed."""
-        value = sum(xp * self.ctx.side_value_per_xp(s) for s, xp in src.xp_per_unit.items())
+        def per_xp(s: str) -> float:
+            wanted = self.ctx.side_value_per_xp(s)
+            return max(wanted, self.ctx.standing_xp_value(s)) if standing and s in standing else wanted
+        value = sum(xp * per_xp(s) for s, xp in src.xp_per_unit.items())
         return value + sum(r * value_per_rep(self.ctx.player, f) for f, r in src.rep.items())
 
     def _booked(self) -> kingdom.Ledger:
@@ -972,7 +975,7 @@ class Gatherer:
             return ledger.capacity(item, *src.kingdom, days=days)
         return max(0.0, days * 24 / src.calendar_per_unit - ledger.passive.get(src.how, 0.0))
 
-    def bulk_cost(self, item: str, n: float, play_hours: float = 0.0) -> float:
+    def bulk_cost(self, item: str, n: float, play_hours: float = 0.0, standing: frozenset[str] | None = None) -> float:
         """Net hours for `n` of an item the way plan() fills it: a passive supply (the kingdom, a weekly claim) only
         for what it brings in while `play_hours` are played (window_days), the rest from the next option. Comparing
         methods per unit would take the kingdom's tuna as nearly free for a grind that needs ten times what it
@@ -990,16 +993,19 @@ class Gatherer:
             if o.passive and o.calendar_per_unit and o is not chain[-1]:
                 # What it brings in while this is played, once earlier goals' draws are out.
                 take = min(left, self.passive_room(item, o, self.window_days(play_hours)))
-            hours += take * self.net_cost(o)
+            hours += take * self.net_cost(o, standing)
             left -= take
             if left <= 0:
                 break
         return hours
 
-    def net_cost(self, src: Source) -> float:
-        """Cost per unit less what its by-products are worth (never below MIN_NET_SHARE of the cost)."""
+    def net_cost(self, src: Source, standing: frozenset[str] | None = None) -> float:
+        """Cost per unit less what its by-products are worth (never below MIN_NET_SHARE of the cost). `standing`:
+        by-product xp in these skills also counts at what the player's own training of them costs
+        (Context.standing_xp_value), joint plan or not: for things made to be used up while training something
+        else (a combat potion's Herblore xp)."""
         cost = src.cost_per_unit
-        return max(MIN_NET_SHARE * cost, cost - self.side_value(src))
+        return max(MIN_NET_SHARE * cost, cost - self.side_value(src, standing))
 
     def _tree_rate(self, gath: dict) -> tuple[float, str]:
         """(xp/h, description) for cutting the tree a log comes from."""

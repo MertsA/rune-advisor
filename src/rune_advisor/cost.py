@@ -174,6 +174,8 @@ def custom_row(m: dict) -> dict:
             **({"whole_skill": True} if m.get("whole_skill") else {}),
             # Consumable-boost twins (consumables.boosted_rows): what the boost uses up per hour, and its label.
             **({"consumes": dict(m["consumes"]), "boost": m.get("boost")} if m.get("consumes") else {}),
+            # A combat spot's twin with a potion made for it (consumables.combat_rows).
+            **({"combat_potion": m["combat_potion"]} if m.get("combat_potion") else {}),
             # Measured attention (radv session): game actions per hour and the median gap between inputs.
             "clicks_per_hour": m.get("clicks_per_hour"), "input_gap_s": m.get("input_gap_s"),
             "regular_training": True, "figure": m.get("figure", "typical"), "low_high_meaning": "single"}
@@ -312,7 +314,9 @@ class CostModel:
         boosted: dict[str, list[dict]] = {}
         for m in extra_methods or []:
             if m.get("consumes"):  # twins (consumables.py) carry a recipe; other consuming rows get one
-                boosted.setdefault(m["skill"], []).append(consuming_row(custom_row(m)))
+                twin = consuming_row(custom_row(m))
+                for skill in row_skills(twin):  # a "Melee" spot trains Attack, Strength or Defence
+                    boosted.setdefault(skill, []).append(twin)
         extra_methods = [m for m in extra_methods or [] if not m.get("consumes")]
         if use_wiki:
             rows = [slayer_gated(r) for r in _load_wiki_rates(members) + [custom_row(m) for m in extra_methods]]

@@ -81,6 +81,9 @@ def p_ok(recipe: dict, player: PlayerState) -> bool:
 
 
 # High Level Alchemy on drops (ironman coins): worth a cast from this value; 3 s per cast, 65 Magic xp.
+# Skills whose xp from making a combat potion counts at its standing value (Context.standing_xp_value): the making
+# itself. The chain's other xp (herbs farmed, monsters killed for secondaries) only counts in joint plans.
+POTION_XP_SKILLS = frozenset({"Herblore"})
 MIN_ALCH_GP = 1_000
 HIGH_ALCH_SECONDS = 3.0
 HIGH_ALCH_XP = 65
@@ -222,6 +225,40 @@ class Context:
     def side_value_per_xp(self, skill: str) -> float:
         """Hours one xp in `skill` saves: what that goal's own plan spends per xp (0 if no goal wants it)."""
         return self.wanted.get(skill, 0.0)
+
+    def standing_xp_value(self, skill: str) -> float:
+        """Hours one xp in `skill` saves the player whatever is being planned: their own plan from here to the last
+        level an open goal needs (plans.goal_levels), supplies and all and with no lamps spent, per xp of it, x the
+        skill's weight; 0 with nothing left to unlock. The average over the whole way, not the next level's: xp
+        gained on the side shortens the plan at its far end, where the bank's stock is long gone. Herblore xp from
+        potions made for a fight is worth this (the user, 2026-12-04: Herblore is an ironman's long-term
+        bottleneck, so the potions are "worth it" even where the fight alone wouldn't pay for them). 0 while a
+        skill's value is being worked out, so its plan can't lean on itself."""
+        from ..xp import level_cap, xp_at
+        from .plans import goal_levels, planning_state
+        from .tracks.free_xp import training_hours
+
+        state = planning_state(self)
+        known = self.__dict__.get("_standing")
+        if known is None or known[0] != state or state is None:
+            known = self.__dict__["_standing"] = (state, {}, set())
+        _, values, busy = known
+        if skill in values:
+            return values[skill]
+        if busy:
+            return 0.0
+        busy.add(skill)
+        try:
+            goals = goal_levels(self)
+            room = 0.0
+            if skill in goals:
+                cap = min(level_cap(skill, self.player.members), goals[skill])
+                room = max(0.0, xp_at(skill, cap) - self.player.xp(skill))
+            values[skill] = (training_hours(self, skill, room, goals) / room * self.skill_weights.get(skill, 1.0)
+                             if room > 0 else 0.0)
+        finally:
+            busy.discard(skill)
+        return values[skill]
 
     @property
     def gatherer(self) -> Gatherer:
@@ -710,8 +747,10 @@ class Context:
             if run is None:
                 continue
             hours = xp / run.rate
+            # A combat potion made for the fight: its Herblore xp counts at what the player's Herblore costs them.
+            standing = POTION_XP_SKILLS - set(row_skills(m)) if m.get("combat_potion") else None
             for name, n in run.shortfall.items():
-                hours += self.gatherer.bulk_cost(name, n, xp / run.rate)
+                hours += self.gatherer.bulk_cost(name, n, xp / run.rate, standing)
             if hours < plain_hours and (best is None or hours < best[0]):
                 best = (hours, run)
         return best[1] if best else None
