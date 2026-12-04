@@ -103,7 +103,8 @@ def wiki_rate_bands(rows: list[dict]) -> dict[str, list[tuple[int, float | None,
                 by_skill.setdefault(skill, []).append(r)
     bands: dict[str, list[tuple[int, float, str]]] = {}
     for skill, methods in by_skill.items():
-        if len(methods) < MIN_WIKI_METHODS:
+        whole = any(m.get("whole_skill") for m in methods)  # one sim that is the skill's training (Slayer)
+        if len(methods) < MIN_WIKI_METHODS and not whole:
             continue
         out = []
         for level in sorted({m["level_min"] for m in methods}):
@@ -111,7 +112,7 @@ def wiki_rate_bands(rows: list[dict]) -> dict[str, list[tuple[int, float | None,
                          and (m.get("level_max") is None or m["level_max"] >= level)]
             if not available:
                 continue
-            if len(available) < MIN_METHODS_PER_LEVEL:
+            if len(available) < MIN_METHODS_PER_LEVEL and not whole:
                 out.append((level, None, ""))
                 continue
             best = max(available, key=typical_rate)

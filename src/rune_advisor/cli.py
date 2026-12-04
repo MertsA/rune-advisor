@@ -1285,10 +1285,11 @@ def slayer_cmd(player: str, master: str = typer.Option(None, help="List this mas
     rated = mdl.masters()
     if not rated:
         raise typer.Exit("no Slayer Master the model covers will assign you tasks")
-    table = Table("Master", "Slayer xp /h", "Points /h", "Points a task", "Minutes a task", "Assignments", "Block")
+    table = Table("Master", "Slayer xp /h", "Points /h", "Points a task", "Minutes a task", "Assignments", "Xp /h if blocked", "Worth blocking")
     for r in rated:
         table.add_row(r.master, f"{r.xp_per_hour:,.0f}", f"{r.points_per_hour:,.0f}", f"{r.points:g}",
-                      f"{r.task_hours * 60:.0f}", str(len(r.tasks)), ", ".join(r.blocked) or "-")
+                      f"{r.task_hours * 60:.0f}", str(len(r.tasks)),
+                      f"{r.blocked_xp_per_hour:,.0f}" if r.blocked else "-", ", ".join(r.blocked) or "-")
     console.print(table)
     want = mdl.wants()
     wanted = ([f"Slayer {want.level} ({want.xp:,.0f} xp)"] if want.xp else []) \
@@ -1304,7 +1305,7 @@ def slayer_cmd(player: str, master: str = typer.Option(None, help="List this mas
                       "never" if st.hours == float("inf") else f"{st.hours:,.0f}", slow)
     console.print(plans)
     console.print(f"Planned: {pick.name}.", highlight=False)
-    console.print(f"[dim]Blocks are a suggestion for your {mdl.block_slots()} slots (your own list isn't exported); "
+    console.print(f"[dim]No blocks are assumed (100 points each, {mdl.block_slots()} slots); "
                   f"{slayer.TASK_OVERHEAD_HOURS * 60:.0f} min a task assumed for getting it and getting there; preferring, "
                   "cancelling, ordinary contracts and reaper tasks aren't modelled.[/dim]", highlight=False)
     if master:

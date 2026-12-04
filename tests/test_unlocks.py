@@ -400,3 +400,18 @@ def test_slayer_master_follows_what_only_assignments_give():
     kal = best.rate("Kal'gerion demons")  # no Dungeoneering level on this player
     assert kal is None or not kal.contract
     assert slayer.CONTRACT_DUNGEONEERING == {"Kal'gerion demons": 90}
+
+
+def test_one_whole_skill_row_sets_the_skills_rate_and_no_blocks_are_assumed():
+    from rune_advisor.cost import CostModel
+    from rune_advisor.mechanics import row, slayer
+
+    only = row("Slayer", "Slayer assignments from Someone", 1, None, 123_456.0, activity=slayer.ACTIVITY, whole_skill=True)
+    cost = CostModel.default(extra_methods=[only])
+    assert cost.rate("Slayer", 96) == pytest.approx(123_456.0)  # not the hand-written rate for want of more rows
+    p = _player(done=("Smoking Kills", "Shilo Village", "Lost City"), Attack=99, Strength=99, Defence=99,
+                Hitpoints=99, Prayer=95, Slayer=80)
+    kuradal = slayer.model(p).rated("Kuradal")
+    assigned = {t.task for _, _, t in kuradal.tasks}
+    assert set(kuradal.blocked) <= assigned  # named as advice, still in the rate
+    assert kuradal.blocked_xp_per_hour >= kuradal.xp_per_hour

@@ -14,9 +14,9 @@ best monster as if it could be farmed). So a master is rated over everything it 
   every 50th (the Slayer point page). Since the multiplier follows the streak and not the master, the most points
   an hour come from running nine tasks at the master with the quickest tasks and every tenth at the master paying
   the most (`streak_plan`); the wiki's quick-farming advice is the same idea.
-- Block slots (one per 50 quest points, 8 at most, 100 points each): ASSUMED spent on the assignments that hold a
-  master's xp an hour back the most; the list is the advice (`Rated.blocked`). The player's real block list isn't
-  exported.
+- Blocks cost 100 Slayer points each (one slot per 50 quest points, 8 at most) and the user doesn't usually
+  bother (2026-12-03): none is assumed. `Rated.blocked` only names the assignments that hold a master's xp an hour
+  back the most and `Rated.blocked_xp_per_hour` what blocking them all would make it, as advice.
 
 - Special Slayer contracts (Markus at the Slayer Tower, Erskine for the Wilderness; the wiki's pages): an assignment
   that is exactly one of their monsters can be fought there under a contract for 20% more Slayer xp and a combat training book
@@ -128,7 +128,8 @@ class Rated:
     xp_per_hour: float
     task_hours: float  # the average assignment, overhead included
     tasks: list[tuple[float, float, TaskRate]] = field(default_factory=list)  # (chance, amount, rate)
-    blocked: list[str] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)  # worth blocking, were the points spent: advice, not assumed
+    blocked_xp_per_hour: float = 0.0  # the xp an hour with all of them blocked
     unrated: list[str] = field(default_factory=list)  # assignable, but no monster the sim can rate
 
     @property
@@ -300,6 +301,7 @@ class Model:
         def xp_rate(rows) -> float:
             return sum(w * n * r.xp_per_kill for w, n, r, _ in rows) / sum(w * h for w, _, _, h in rows)
 
+        everything = list(pool)
         blocked = []
         keep = {task for _item, task in self.wants().drops}  # never block an assignment whose drop is wanted
         for _ in range(self.block_slots()):  # the block that raises the xp an hour most, while one does
@@ -311,11 +313,14 @@ class Model:
                 break
             pool.remove(trial)
             blocked.append(trial[2].task)
+        with_blocks = xp_rate(pool)
+        pool = everything  # rated with nothing blocked
         weight = sum(w for w, *_ in pool)
         q = self.p.quests.get(POINTS_QUEST)
         points = master["points"] * (0.5 if q is not None and not q.done else 1.0)
         return Rated(name, points, xp_rate(pool), sum(w * h for w, _, _, h in pool) / weight,
-                     [(w / weight, n, r) for w, n, r, _ in pool], blocked, unrated)
+                     [(w / weight, n, r) for w, n, r, _ in pool], blocked, unrated=unrated,
+                     blocked_xp_per_hour=with_blocks)
 
     def masters(self) -> list[Rated]:
         return [r for name in data()["masters"] if (r := self.rated(name)) is not None]
@@ -449,7 +454,8 @@ def method_rows(player: PlayerState) -> list[dict]:
         "x5, x15 on the 50th)",
         f"{len(r.tasks)} assignments by their weighting; ~{r.task_hours * 60:.0f} min a task with "
         f"{TASK_OVERHEAD_HOURS * 60:.0f} min ASSUMED to get one and get there",
-        *([f"block (ASSUMED done, {len(r.blocked)} of your {mdl.block_slots()} slots): {', '.join(r.blocked)}"] if r.blocked else []),
+        *([f"no blocks assumed; blocking {', '.join(r.blocked)} (100 points each) would make {r.master}'s tasks "
+           f"~{r.blocked_xp_per_hour:,.0f} xp/h"] if r.blocked else []),
         *([f"with a special Slayer contract (+20% Slayer xp, ~{pick.book_xp_per_hour:,.0f} combat book xp an hour) "
            f"on: {', '.join(contracts)}"] if contracts else []),
         "slowest: " + ", ".join(f"{t.task} at {t.monster} ({t.xp_per_hour:,.0f} xp/h)" for _, _, t in slowest),
