@@ -332,3 +332,11 @@ def test_a_slayer_helmet_counts_on_assignment_from_the_stand_or_the_head():
     assert combat.slayer_helmet(p, "necromancy") is None  # no spectral lens on it
     p.vars[combat.LENS_VAR] = 1
     assert combat.slayer_helmet(p, "necromancy").damage == pytest.approx(1.08)
+
+
+def test_an_unlock_is_measured_against_the_player_at_its_levels():
+    curses = next(u for u in unlocks.UNLOCKS if u.key == "curses")
+    low = _player(Prayer=40, Attack=40)
+    base = unlocks.with_levels(low, curses)
+    assert base.level("Prayer") == 95 and low.level("Prayer") == 40
+    assert unlocks.with_levels(_player(Prayer=95), curses) is None

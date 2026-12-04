@@ -23,9 +23,12 @@ from ..plans import Plan, achievement_plan, goal_levels, quest_bundle, quests_pl
 SHOP_TRIP_HOURS = 2 / 60
 
 
-def what_if(ctx: Context, u: unlocks.Unlock) -> Context:
-    """The context with the unlock in hand: a player copy and fresh planner caches (tracks/scrolls.what_if)."""
-    player = unlocks.grant(ctx.player, u)
+def what_if(ctx: Context, u: unlocks.Unlock, levels_only: bool = False) -> Context:
+    """The context with the unlock in hand: a player copy and fresh planner caches (tracks/scrolls.what_if).
+    `levels_only`: at the levels it needs but without it (the context itself when the player has them)."""
+    player = unlocks.with_levels(ctx.player, u) if levels_only else unlocks.grant(ctx.player, u)
+    if player is None:
+        return ctx
     cost = ctx.build_cost(player) if ctx.build_cost else ctx.cost
     return dataclasses.replace(ctx, player=player, cost=cost, _needs=None, _gatherer=None, _finding_needs=False,
                                _activities=None, _urn_options={}, _urn_xp={})
@@ -33,13 +36,13 @@ def what_if(ctx: Context, u: unlocks.Unlock) -> Context:
 
 def saved_hours(ctx: Context, u: unlocks.Unlock, goals: dict[str, int]) -> tuple[float, list[str]]:
     """Hours the unlock takes off the planned training of the skills it touches, and a line per skill."""
-    total, lines, alt = 0.0, [], None
+    total, lines, alt, base = 0.0, [], None, None
     for skill in u.affects:
         target = goals.get(skill)
         if not target or ctx.player.level(skill) >= target:
             continue
-        alt = alt or what_if(ctx, u)
-        before, after = ctx.level_plan(skill, target).hours, alt.level_plan(skill, target).hours
+        alt, base = alt or what_if(ctx, u), base or what_if(ctx, u, levels_only=True)
+        before, after = base.level_plan(skill, target).hours, alt.level_plan(skill, target).hours
         if before - after > 0.05:
             total += before - after
             lines.append(f"{skill} {target}: {before:.1f}h -> {after:.1f}h")

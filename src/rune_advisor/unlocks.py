@@ -216,6 +216,27 @@ def open_unlocks(player: PlayerState) -> list[Unlock]:
             and (not u.holding or any(n.startswith(u.holding) and c for n, c in player.holdings.items()))]
 
 
+def _raise_levels(p: PlayerState, u: Unlock) -> bool:
+    """Levels the unlock needs that aren't themselves being measured (Prayer for a damage prayer): had, as the
+    cost says. True when any was raised."""
+    raised = False
+    for skill, lvl in u.levels.items():
+        if skill not in u.affects and (sk := p.skills.get(skill)) is not None and sk.level < lvl:
+            p.skills = {**p.skills, skill: dataclasses.replace(sk, level=lvl)}
+            raised = True
+    return raised
+
+
+def with_levels(player: PlayerState, u: Unlock) -> PlayerState | None:
+    """A copy of `player` at the levels the unlock needs but without it: what a what-if is measured against, so
+    the unlock isn't credited with what its levels bring on their own (Prayer 95 has Soul Split with or without
+    the damage curses). None when the player has the levels."""
+    from .recommend.joint import _copy_player
+
+    p = _copy_player(player)
+    return p if _raise_levels(p, u) else None
+
+
 def grant(player: PlayerState, u: Unlock) -> PlayerState:
     """A copy of `player` with the unlock in hand, for a what-if plan: its quests finished, its item in the bank
     (or on the tool belt)."""
@@ -229,10 +250,7 @@ def grant(player: PlayerState, u: Unlock) -> PlayerState:
                 p.quests[title] = dataclasses.replace(q, status=QuestStatus.COMPLETED)
     if u.achievement and (a := p.achievements.get(u.achievement)) is not None:
         p.achievements = {**p.achievements, u.achievement: dataclasses.replace(a, completed=True)}
-    # Levels it needs that aren't themselves being measured (Prayer for a damage prayer): had, as the cost says.
-    for skill, lvl in u.levels.items():
-        if skill not in u.affects and (sk := p.skills.get(skill)) is not None and sk.level < lvl:
-            p.skills = {**p.skills, skill: dataclasses.replace(sk, level=lvl)}
+    _raise_levels(p, u)
     if u.belt_vars:
         p.vars = {**p.vars, u.belt_vars[0]: 1}
     elif u.items:
