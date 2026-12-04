@@ -18,11 +18,21 @@ best monster as if it could be farmed). So a master is rated over everything it 
   master's xp an hour back the most; the list is the advice (`Rated.blocked`). The player's real block list isn't
   exported.
 
-Not modelled: preferring and cancelling tasks, extending them, Slayer contracts at the Slayer Tower (20% xp, or
-stacked on a matching assignment with a special contract), Soul Reaper assignments' Slayer xp, the Raptor,
+- Special Slayer contracts (Markus at the Slayer Tower, the wiki's page): an assignment that is exactly one of the
+  tower's eight monsters can be fought there under a contract for 20% more Slayer xp and a combat training book
+  (xp a kill, `CONTRACTS`); taken where that pays more Slayer xp an hour than the assignment's best monster.
+- Which master (the user, 2026-12-03): not the best xp rate and not the best points rate as such. The player has
+  things only assignments give: Slayer xp to a level, Slayer points for what they haven't bought (tool belt
+  unlocks), and drops that only fall on assignment (hexcrest, focus sight: the Slayer helmet's magic and ranged
+  halves). A master is the nine tasks in ten of a streak; every tenth always goes to the best-paying master the
+  player can use. The master that gets through everything wanted soonest is the one planned (`Model.choice`), and
+  its row is the skill's training row.
+
+Not modelled: preferring and cancelling tasks, extending them, ordinary Slayer contracts (20% xp off
+assignment), Soul Reaper assignments' Slayer xp, the Raptor,
 Mandrith's Wilderness tasks, Turael / Spria (no weightings on the wiki), Slayer challenges, purchased ("toggled
 on") assignments (taken as not bought), Slayer masks and VIP tickets, co-op Slayer, the first four unpaid tasks of
-a new streak, the helmet's Slayer xp from codex souls.
+a new streak, the helmet's Slayer xp from codex souls, preferring the assignment a wanted drop needs.
 """
 
 from __future__ import annotations
@@ -41,6 +51,13 @@ CANDIDATES = 4  # monsters of an assignment tried in the combat sim (the best Sl
 ACTIVITY = "Slayer assignments"
 # An Elite Dungeon's monsters and minibosses all drop these: a run through a dungeon, not a spot to stand at
 # (Alanogard the Black and the Engorged lava strykewyrm count for "black dragons" and "lava strykewyrms").
+# Special Slayer contracts: {assignment: (the Slayer Tower monster, combat book xp a kill)}; +20% Slayer xp.
+CONTRACTS = {"Crawling hands": ("Crawling hand", 3.9), "Banshees": ("Banshee", 19.0), "Infernal mages": ("Infernal Mage", 20.0),
+             "Bloodveld": ("Bloodveld", 34.2), "Aberrant spectres": ("Aberrant spectre", 45.9), "Gargoyles": ("Gargoyle", 95.5),
+             "Nechryael": ("Nechryael", 106.0), "Abyssal demons": ("Abyssal demon", 128.6)}
+CONTRACT_XP = 1.2
+# Drops that only fall on assignment and that a player without a full Slayer helmet wants: {item: assignment}.
+TASK_ONLY_WANTS = {"Hexcrest": "Jungle strykewyrms", "Focus sight": "Desert strykewyrms"}
 ELITE_DUNGEON_DROP = "Dungeoneering token"
 ELITE_DUNGEONS = ("(Dragonkin Laboratory)", "(The Shadow Reef)", "(Temple of Aminishi)", "(The Zamorakian Undercity)")
 
@@ -85,6 +102,7 @@ class TaskRate:
     xp_per_kill: float
     style: str
     sustained: bool | None = None
+    book_xp_per_kill: float = 0.0  # a special Slayer contract's combat training book
 
     @property
     def xp_per_hour(self) -> float:
@@ -122,6 +140,35 @@ def tenth_average() -> float:
     return (4 * s["tenth"] + s["fiftieth"]) / 5
 
 
+@dataclass
+class Wants:
+    xp: float  # Slayer xp to `level`
+    level: int
+    points: float  # Slayer points for unbought tool belt unlocks, less the balance
+    drops: list[tuple[str, str]]  # (item, the assignment it only drops on)
+
+
+@dataclass
+class Strategy:
+    master: Rated  # nine tasks in ten
+    tenth: Rated  # every tenth
+    xp_per_hour: float
+    points_per_hour: float
+    book_xp_per_hour: float  # special contracts' combat training books
+    needs: dict[str, float]  # {what is wanted: hours of this streak until it is had}
+
+    @property
+    def hours(self) -> float:
+        """They are all earned at once, so the longest one is how long the streak runs."""
+        return max(self.needs.values(), default=0.0)
+
+    @property
+    def name(self) -> str:
+        if self.master is self.tenth:
+            return f"Slayer assignments from {self.master.master}"
+        return f"Slayer assignments from {self.master.master}, every tenth from {self.tenth.master}"
+
+
 class Model:
     """Slayer for one player; assignments are rated once and shared between masters."""
 
@@ -130,6 +177,8 @@ class Model:
         self._rates: dict[str, TaskRate | None] = {}
         self._anchors: dict[str, tuple[float, float, float]] | None = None
         self._rated: dict[str, Rated | None] = {}
+        self._wants: Wants | None = None
+        self._strategies: list[Strategy] | None = None
 
     def anchors(self) -> dict[str, tuple[float, float, float]]:
         """{monster: (overhead s, AoE factor, guide kills/h)} for the spots a training guide rates."""
@@ -180,7 +229,12 @@ class Model:
             from ..drops import tables
 
             best = None
-            for name, m in self.monsters(task):
+            tower = CONTRACTS.get(task)
+            candidates = self.monsters(task)
+            if tower and tower[0] not in [n for n, _ in candidates] and (rec := combat.monster(tower[0])) \
+                    and (tables()["monsters"].get(tower[0], {}).get("slayer_level") or 0) <= self.p.level("Slayer"):
+                candidates.append((tower[0], rec))
+            for name, m in candidates:
                 overhead, aoe, guide = self.anchors().get(name, (combat.DEFAULT_OVERHEAD_SECONDS, 1.0, None))
                 style = combat.best_style(self.p, m)[0]
                 fought = combat.best_buffed(self.p, name, m, style, overhead, aoe, guide, on_task=True)
@@ -191,8 +245,9 @@ class Model:
                     kph = min(kph, combat.MAX_KILLS_PER_HOUR)
                 if keep is not None:
                     kph *= keep.uptime
-                r = TaskRate(task, name, kph, tables()["monsters"][name]["slayer_xp"], style,
-                             keep.sustainable if keep is not None else None)
+                contract = tower is not None and name == tower[0]
+                r = TaskRate(task, name, kph, tables()["monsters"][name]["slayer_xp"] * (CONTRACT_XP if contract else 1.0),
+                             style, keep.sustainable if keep is not None else None, tower[1] if contract else 0.0)
                 if best is None or r.xp_per_hour > best.xp_per_hour:
                     best = r
             self._rates[task] = best
@@ -229,10 +284,12 @@ class Model:
             return sum(w * n * r.xp_per_kill for w, n, r, _ in rows) / sum(w * h for w, _, _, h in rows)
 
         blocked = []
+        keep = {task for _item, task in self.wants().drops}  # never block an assignment whose drop is wanted
         for _ in range(self.block_slots()):  # the block that raises the xp an hour most, while one does
-            if len(pool) < 2:
+            free = [t for t in pool if t[2].task not in keep]
+            if len(pool) < 2 or not free:
                 break
-            trial = max(pool, key=lambda t: xp_rate([x for x in pool if x is not t]))
+            trial = max(free, key=lambda t: xp_rate([x for x in pool if x is not t]))
             if xp_rate([x for x in pool if x is not trial]) <= xp_rate(pool) * 1.001:
                 break
             pool.remove(trial)
@@ -259,6 +316,68 @@ class Model:
                 if best is None or points > best[2]:
                     best = (fast, tenth, points, xp)
         return best
+
+    def wants(self) -> "Wants":
+        """What only assignments give that this player is still short of."""
+        if self._wants is None:
+            from ..recommend.tracks import toolbelt as tb
+            from ..xp import level_cap, xp_at
+
+            p = self.p
+            cap = level_cap("Slayer", p.members)
+            target = 99 if p.level("Slayer") < min(99, cap) else cap
+            xp = max(0.0, xp_at("Slayer", min(target, cap)) - p.xp("Slayer"))
+            points = 0.0
+            for item, names in tb.belt_vars(p.vars).items():
+                if not any(p.vars.get(v) for v in names) and (m := tb.BELT_UNLOCK.search(tb.toolbelt()[item]["note"])):
+                    points += int(m[1].replace(",", ""))
+            points = max(0.0, points - (p.currencies or {}).get("Slayer points", 0))
+            held = {**(p.inventories.get(combat.HELMET_STAND) or {}), **p.holdings}
+            full = any(n.startswith(prefix) for n, c in held.items() if c
+                       for prefix, _d, _a, only in combat.SLAYER_HELMETS if only is None)
+            drops = [] if full else [(item, task) for item, task in TASK_ONLY_WANTS.items()
+                                     if not any(c and n.startswith(item) for n, c in held.items())]
+            self._wants = Wants(xp, target, points, drops)
+        return self._wants
+
+    def tenth_master(self) -> Rated | None:
+        """Where every tenth task of a streak goes: the usable master paying the most points."""
+        return max(self.masters(), key=lambda r: (r.points, r.xp_per_hour), default=None)
+
+    def strategies(self) -> list["Strategy"]:
+        """Each usable master as the nine tasks in ten, the tenth from `tenth_master`, with the hours it takes to
+        get through everything wanted."""
+        from ..drops import tables
+
+        if self._strategies is not None:
+            return self._strategies
+        tenth, want = self.tenth_master(), self.wants()
+        out = []
+        for r in self.masters():
+            hours = 9 * r.task_hours + tenth.task_hours
+            xp = (9 * r.task_hours * r.xp_per_hour + tenth.task_hours * tenth.xp_per_hour) / hours
+            points = (9 * r.points + tenth_average() * tenth.points) / hours
+            book = sum(share * sum(c * n * t.book_xp_per_kill for c, n, t in m.tasks)
+                       for share, m in ((9, r), (1, tenth))) / hours
+            needs = {}
+            if want.xp:
+                needs[f"Slayer {want.level}"] = want.xp / xp
+            if want.points:
+                needs[f"{want.points:,.0f} Slayer points"] = want.points / points
+            for item, task in want.drops:
+                # Hours of play per drop: the kills it takes over the assignment's kills an hour of this streak.
+                kills = sum(share * c * n for share, m in ((9, r), (1, tenth)) for c, n, t in m.tasks if t.task == task) / hours
+                chance = max((line[1] for src, lines in tables()["sources"].items() for line in lines
+                              if line[0] == item and src in [t.monster for m in (r, tenth) for _, _, t in m.tasks if t.task == task]),
+                             default=0.0)
+                needs[f"{item} (only on a {task} assignment)"] = 1 / (kills * chance) if kills and chance else float("inf")
+            out.append(Strategy(r, tenth, xp, points, book, needs))
+        self._strategies = out
+        return out
+
+    def choice(self) -> "Strategy | None":
+        """The streak that gets through everything wanted soonest (most xp an hour when nothing is)."""
+        return min(self.strategies(), key=lambda s: (s.hours, -s.xp_per_hour), default=None)
 
     def current(self) -> tuple[str, int, float | None] | None:
         """(assignment, kills left, hours to finish it) for the task in hand: the only Slayer xp there is until it
@@ -293,27 +412,29 @@ def points_per_hour(player: PlayerState) -> tuple[float, str] | None:
 
 
 def method_rows(player: PlayerState) -> list[dict]:
-    """Slayer training as assignments: a row per usable master and one for the streak that pays the most points.
-    They replace every guide row for the skill (`whole_skill`): a guide's monster can't be chosen."""
+    """Slayer training as assignments: the one streak `Model.choice` picks for what the player still wants from
+    Slayer. It replaces every guide row for the skill (`whole_skill`): a guide's monster can't be chosen."""
     mdl = model(player)
-    rows = []
+    pick = mdl.choice()
+    if pick is None:
+        return []
     now = mdl.current()
-    first = [f"first your {now[1]:,} {now[0]} left" + (f" (~{now[2]:.1f}h)" if now[2] is not None else "")] if now else []
-    for r in mdl.masters():
-        slowest = sorted(r.tasks, key=lambda t: t[2].xp_per_hour)[:3]
-        rows.append(row("Slayer", f"Slayer assignments from {r.master}", 1, None, r.xp_per_hour, activity=ACTIVITY,
-                        whole_skill=True, assumptions=[
-                            *first,
-                            f"{len(r.tasks)} assignments by their weighting; ~{r.task_hours * 60:.0f} min a task with "
-                            f"{TASK_OVERHEAD_HOURS * 60:.0f} min ASSUMED to get one and get there",
-                            f"~{r.points_per_hour:,.0f} Slayer points an hour ({r.points:g} a task, x5 every 10th, x15 every 50th)",
-                            *([f"block (ASSUMED done, {len(r.blocked)} of your {mdl.block_slots()} slots): {', '.join(r.blocked)}"]
-                              if r.blocked else []),
-                            "slowest: " + ", ".join(f"{t.task} at {t.monster} ({t.xp_per_hour:,.0f} xp/h)" for _, _, t in slowest),
-                            *([f"no rate for: {', '.join(r.unrated)} (left out)"] if r.unrated else [])]))
-    if (plan := mdl.streak_plan()) and plan[0] is not plan[1]:
-        fast, tenth, points, xp = plan
-        rows.append(row("Slayer", f"Slayer assignments: nine in ten from {fast.master}, every tenth from {tenth.master}",
-                        1, None, xp, activity=ACTIVITY, whole_skill=True, assumptions=[
-                            *first, f"the most Slayer points an hour: ~{points:,.0f}"]))
-    return rows
+    r = pick.master
+    slowest = sorted(r.tasks, key=lambda t: t[2].xp_per_hour)[:3]
+    contracts = sorted({t.task for _, _, t in r.tasks if t.book_xp_per_kill})
+    others = sorted((s for s in mdl.strategies() if s is not pick), key=lambda s: s.hours)[:3]
+    assumptions = [
+        *([f"first your {now[1]:,} {now[0]} left" + (f" (~{now[2]:.1f}h)" if now[2] is not None else "")] if now else []),
+        "chosen for what only assignments give you: " + (", ".join(f"{k} in ~{h:,.0f}h" for k, h in pick.needs.items())
+                                                           or "nothing left but xp"),
+        *([f"against {', '.join(f'{s.master.master} ~{s.hours:,.0f}h' for s in others)}"] if others else []),
+        f"~{pick.points_per_hour:,.0f} Slayer points an hour ({r.points:g} a task; every tenth task from {pick.tenth.master}: "
+        "x5, x15 on the 50th)",
+        f"{len(r.tasks)} assignments by their weighting; ~{r.task_hours * 60:.0f} min a task with "
+        f"{TASK_OVERHEAD_HOURS * 60:.0f} min ASSUMED to get one and get there",
+        *([f"block (ASSUMED done, {len(r.blocked)} of your {mdl.block_slots()} slots): {', '.join(r.blocked)}"] if r.blocked else []),
+        *([f"with a special Slayer contract from Markus (+20% Slayer xp, ~{pick.book_xp_per_hour:,.0f} combat book xp an hour) "
+           f"on: {', '.join(contracts)}"] if contracts else []),
+        "slowest: " + ", ".join(f"{t.task} at {t.monster} ({t.xp_per_hour:,.0f} xp/h)" for _, _, t in slowest),
+        *([f"no rate for: {', '.join(r.unrated)} (left out)"] if r.unrated else [])]
+    return [row("Slayer", pick.name, 1, None, pick.xp_per_hour, activity=ACTIVITY, whole_skill=True, assumptions=assumptions)]

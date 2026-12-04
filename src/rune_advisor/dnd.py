@@ -37,6 +37,7 @@ class Choice:
     skills: set[str] | None = None
     min_level: int = 1
     what: str = ""
+    with_xp: dict[str, float] = field(default_factory=dict)  # fixed xp that comes with taking this choice
     # Xp per unit the choice gives up in one of the same skills (an effigy fills in place of urns): valued in
     # whichever of them the player is training where it is worth least.
     forgone: float = 0.0
@@ -195,10 +196,17 @@ OYSTER_FISHING = [(40, 54), (60, 264), (80, 1435), (90, 3435), (98, 6966)]
 OYSTER_FARMING = [(1, 3), (40, 18), (60, 88), (80, 478), (90, 1145), (98, 2322)]
 OYSTER_HARVESTS = 30
 
-# Effigy Incubator: a five-minute session makes ~10 effigies (one casing each); every effigy pays 2,500 xp in the skill
+# Effigy Incubator: a five-minute session makes effigies (one casing each); every effigy built pays 2,500 xp in the skill
 # that crafts it (Crafting/Smithing/Runecrafting/Invention at 85), and once charged with 60,000 xp of its skills it
 # cracks into an effigy lamp or star (a medium lamp's xp, restricted skills: resources.py already counts held ones).
-EFFIGIES_PER_SESSION = 10
+# A session (the user, 2026-12-03): 8 effigies' materials gathered and built, in the incubator before the five
+# minutes end, which doubles them.
+EFFIGIES_CRAFTED = 8
+EFFIGIES_PER_SESSION = 2 * EFFIGIES_CRAFTED
+# Gathering enriched materials pays the maker skill 1,380 xp every 1.8 s (the hotspot pages, "at level 99": used
+# at any level, ASSUMED) for the 2 min 40 s the wiki's strategy gathers before fetching casings.
+EFFIGY_GATHER_XP = 1380.0
+EFFIGY_GATHER_SECONDS = 160.0
 EFFIGY_CRAFT_XP = 2500.0
 EFFIGY_SKILLS = {"Crafting", "Smithing", "Runecraft", "Invention"}
 EFFIGY_LEVEL = 85
@@ -300,20 +308,25 @@ def rewards(p: PlayerState) -> list[Reward]:
                       blocked=[] if quest_done(p, "Beneath Cursed Tides") else ["Beneath Cursed Tides"]))
     empties = sum(p.holdings.get(e, 0) for e in EMPTY_EFFIGIES)
     skills = {s for s in EFFIGY_SKILLS if lvl(s) >= EFFIGY_LEVEL}
+    session_xp = EFFIGY_GATHER_SECONDS / 1.8 * EFFIGY_GATHER_XP + EFFIGIES_CRAFTED * EFFIGY_CRAFT_XP
     out.append(Reward("Effigy Incubator", "monthly", minutes=10,
-                      choice=([Choice(EFFIGIES_PER_SESSION, lambda l: EFFIGY_CRAFT_XP, skills=skills or None, min_level=EFFIGY_LEVEL,
-                                      what="crafting the effigies")] if skills else [])
+                      # Smithing / Invention only: bonus xp stars, not valued; the session's own xp still counts
+                      choice=([Choice(1, lambda l: session_xp, skills=skills, min_level=EFFIGY_LEVEL,
+                                      what="gathering the materials and building the effigies")]
+                              if skills and not any(lvl(m) >= EFFIGY_LEVEL for m in EFFIGY_FAMILIES) else [])
                       + [Choice(EFFIGIES_PER_SESSION, lambda l: lamp_xp(l, "medium"), skills=family,
                                 what=f"the effigy lamps ({maker} effigies, filled while you train {' / '.join(sorted(family))})",
-                                forgone=EFFIGY_FILL_XP * EFFIGY_URN_SHARE)
+                                with_xp={maker: session_xp}, forgone=EFFIGY_FILL_XP * EFFIGY_URN_SHARE)
                          for maker, family in EFFIGY_FAMILIES.items() if lvl(maker) >= EFFIGY_LEVEL],
-                      notes=["~10 effigies a session: 2,500 xp each in the crafting skill. An effigy fills like an urn, from 60,000 xp "
+                      notes=[f"{EFFIGIES_CRAFTED} effigies built and doubled in the incubator; the five minutes are fast training in the "
+                             f"maker skill (~{session_xp:,.0f} xp: 1,380 a material gathered, 2,500 an effigy). An effigy fills like an urn, from 60,000 xp "
                              "trained in any of its four skills, and cracks into a medium lamp for any one of the four: train one, "
                              "spend the lamp on another",
                              "a filling effigy takes the place of urns (their 20% of that xp is taken off); xp from divine locations "
                              "and D&Ds doesn't fill it; Smithing / Invention effigies give the same xp as bonus xp stars"]
                             + ([f"you already hold {empties} empty effigies waiting to be charged"] if empties else []),
                       blocked=([] if quest_done(p, "Sins of the Father") else ["Sins of the Father"]) + ([] if skills else ["85 in Crafting, Smithing, Runecrafting or Invention"]),
-                      assumptions=[f"{EFFIGIES_PER_SESSION} effigies a session",
+                      assumptions=[f"{EFFIGIES_PER_SESSION} effigies a session ({EFFIGIES_CRAFTED} built, in the incubator before time runs out)",
+                                   "the hotspots' level-99 xp at your level",
                                    f"you train {EFFIGIES_PER_SESSION * EFFIGY_FILL_XP:,.0f} xp in the effigies' skills before the next session"]))
     return out

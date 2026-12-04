@@ -364,3 +364,30 @@ def test_slayer_is_trained_on_assignments_not_at_a_monster_of_choice():
     rows = slayer.method_rows(high)
     assert rows and all(r["whole_skill"] and r["skill"] == "Slayer" for r in rows)
     assert slayer.streak_average() == pytest.approx(1.5) and slayer.tenth_average() == pytest.approx(7.0)
+
+
+def test_slayer_master_follows_what_only_assignments_give():
+    from rune_advisor.mechanics import slayer
+
+    levels = dict(Attack=99, Strength=99, Defence=99, Hitpoints=99, Prayer=95, Slayer=80)
+    p = _player(done=("Smoking Kills", "Shilo Village", "Lost City"), **levels)
+    mdl = slayer.model(p)
+    want = mdl.wants()
+    assert want.level == 99 and want.xp > 0
+    assert want.drops == [("Hexcrest", "Jungle strykewyrms"), ("Focus sight", "Desert strykewyrms")]
+    pick = mdl.choice()
+    # Every tenth task goes to the best payer; the master for the rest is one that assigns both strykewyrms.
+    assert pick.tenth.master == "Kuradal" and pick.master.master in ("Sumona", "Duradel")
+    assert all(h < float("inf") for h in pick.needs.values()) and pick.hours == max(pick.needs.values())
+    assert not {"Jungle strykewyrms", "Desert strykewyrms"} & set(pick.master.blocked)
+    (row,) = slayer.method_rows(p)
+    assert row["method"] == pick.name and any("Hexcrest" in a for a in row["assumptions"])
+    # With a full helmet nothing but xp is wanted: the fastest xp streak.
+    owner = _player(done=("Smoking Kills", "Shilo Village", "Lost City"), bank={"Full slayer helmet": 1}, **levels)
+    best = slayer.model(owner)
+    assert not best.wants().drops
+    assert best.choice().xp_per_hour == max(s.xp_per_hour for s in best.strategies())
+    # A special Slayer contract: the tower's monster at 20% more Slayer xp, with a combat book.
+    nech = best.rate("Nechryael")
+    assert nech.monster == "Nechryael" and nech.book_xp_per_kill == 106.0
+    assert nech.xp_per_kill == pytest.approx(251.6 * 1.2)

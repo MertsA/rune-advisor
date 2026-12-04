@@ -70,7 +70,7 @@ class Valuer:
         p = self.p
         return max((self.saved(s, c.units * c.xp(p.skills[s].level)) for s in p.skills
                     if p.skills[s].level >= c.min_level and s not in PASSIVE_SKILLS and (c.skills is None or s in c.skills)),
-                   default=0.0)
+                   default=0.0) + sum(self.saved(s, xp) for s, xp in c.with_xp.items())
 
     @property
     def needs(self) -> dict[str, str]:
@@ -93,6 +93,11 @@ class Valuer:
                        and (c.skills is None or s in c.skills)]
             if not options:
                 continue
+            for skill, xp in c.with_xp.items():
+                h = self.saved(skill, xp)
+                hours += h
+                lines.append(f"{xp:,.0f} {skill} xp in the session ({h * 60:.0f} min of work)" if h > 0
+                             else f"{xp:,.0f} {skill} xp in the session (nothing left to unlock)")
             scored = {s: self.saved(s, c.units * c.xp(p.skills[s].level)) for s in options}
             best = max(options, key=lambda s: scored[s])
             hours += scored[best]

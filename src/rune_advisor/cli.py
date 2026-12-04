@@ -1290,26 +1290,33 @@ def slayer_cmd(player: str, master: str = typer.Option(None, help="List this mas
         table.add_row(r.master, f"{r.xp_per_hour:,.0f}", f"{r.points_per_hour:,.0f}", f"{r.points:g}",
                       f"{r.task_hours * 60:.0f}", str(len(r.tasks)), ", ".join(r.blocked) or "-")
     console.print(table)
-    if plan := mdl.streak_plan():
-        fast, tenth, points, xp = plan
-        how = (f"stay with {fast.master}" if fast is tenth
-               else f"nine tasks in ten from {fast.master}, every tenth (x5, x15 on the 50th) from {tenth.master}")
-        console.print(f"Most Slayer points: {how}: ~{points:,.0f} points and ~{xp:,.0f} Slayer xp an hour.", highlight=False)
-    best = max(rated, key=lambda r: r.xp_per_hour)
-    console.print(f"Most Slayer xp: {best.master}, ~{best.xp_per_hour:,.0f} xp and ~{best.points_per_hour:,.0f} points an hour.",
-                  highlight=False)
+    want = mdl.wants()
+    wanted = ([f"Slayer {want.level} ({want.xp:,.0f} xp)"] if want.xp else []) \
+        + ([f"{want.points:,.0f} Slayer points (tool belt unlocks)"] if want.points else []) \
+        + [f"{item} (only on a {task} assignment)" for item, task in want.drops]
+    console.print("Only assignments give you: " + (", ".join(wanted) or "nothing you are short of"), highlight=False)
+    plans = Table("Nine in ten from", "Every tenth", "Slayer xp /h", "Points /h", "Book xp /h", "Hours until it is all had", "The slowest part")
+    pick = mdl.choice()
+    for st in sorted(mdl.strategies(), key=lambda x: x.hours):
+        slow = max(st.needs, key=st.needs.get) if st.needs else "-"
+        plans.add_row(("> " if st is pick else "") + st.master.master, st.tenth.master, f"{st.xp_per_hour:,.0f}",
+                      f"{st.points_per_hour:,.0f}", f"{st.book_xp_per_hour:,.0f}",
+                      "never" if st.hours == float("inf") else f"{st.hours:,.0f}", slow)
+    console.print(plans)
+    console.print(f"Planned: {pick.name}.", highlight=False)
     console.print(f"[dim]Blocks are a suggestion for your {mdl.block_slots()} slots (your own list isn't exported); "
                   f"{slayer.TASK_OVERHEAD_HOURS * 60:.0f} min a task assumed for getting it and getting there; preferring, "
-                  "cancelling, contracts and reaper tasks aren't modelled.[/dim]", highlight=False)
+                  "cancelling, ordinary contracts and reaper tasks aren't modelled.[/dim]", highlight=False)
     if master:
         r = next((x for x in rated if x.master.lower() == master.lower()), None)
         if r is None:
             raise typer.Exit(f"{master} isn't a master you can use ({', '.join(x.master for x in rated)})")
-        tasks = Table("Chance", "Amount", "Assignment", "Fought at", "Kills /h", "Slayer xp /h", "Minutes", "Sustained")
+        tasks = Table("Chance", "Amount", "Assignment", "Fought at", "Kills /h", "Slayer xp /h", "Minutes", "Sustained", "Contract")
         for chance, amount, t in sorted(r.tasks, key=lambda x: -x[2].xp_per_hour):
             tasks.add_row(f"{chance:.1%}", f"{amount:.0f}", t.task, f"{t.monster} ({t.style})", f"{t.kills_per_hour:,.0f}",
                           f"{t.xp_per_hour:,.0f}", f"{amount / t.kills_per_hour * 60:.0f}",
-                          "-" if t.sustained is None else "yes" if t.sustained else "no")
+                          "-" if t.sustained is None else "yes" if t.sustained else "no",
+                          "special" if t.book_xp_per_kill else "")
         console.print(tasks)
         if r.unrated:
             console.print(f"[dim]no rate for (left out): {', '.join(r.unrated)}[/dim]", highlight=False)

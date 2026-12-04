@@ -5301,6 +5301,8 @@ def test_effigy_lamps_are_spent_on_another_skill_than_the_one_that_filled_them()
     effigy = next(r for r in rewards(p) if r.dnd == "Effigy Incubator")
     lamps = next(c for c in effigy.choice if c.forgone)
     assert lamps.skills == {"Cooking", "Fishing", "Mining", "Woodcutting"} and lamps.forgone == 12_000
+    # 8 effigies built and doubled; the session itself is ~2.76m xp/h of the maker skill for 160 s.
+    assert lamps.units == 16 and lamps.with_xp == {"Crafting": pytest.approx(160 / 1.8 * 1380 + 8 * 2500)}
 
     class V(dnd_tokens.Valuer):  # Woodcutting xp is worth 1 h per 100k, Mining 0.5 h, the others nothing
         def __init__(self): self.p = p
