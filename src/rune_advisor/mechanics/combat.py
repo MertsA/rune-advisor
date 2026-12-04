@@ -719,7 +719,8 @@ def method_rows(player: PlayerState) -> list[dict]:
     for g_row in usable_wiki_rows(_load_wiki_rates(player.members)):
         skill = g_row["skill"]
         sources = [s for s in g_row.get("drop_sources") or [] if s in monsters]
-        if skill not in GUIDE_STYLE and skill != "Slayer" or not sources or g_row.get("actions_per_hour"):
+        # Slayer is not trained at a spot of the player's choosing: mechanics/slayer.py rates the masters.
+        if skill not in GUIDE_STYLE or not sources or g_row.get("actions_per_hour"):
             continue
         try:
             rate = typical_rate(g_row)

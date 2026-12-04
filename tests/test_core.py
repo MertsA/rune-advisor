@@ -2519,8 +2519,9 @@ def test_daily_nodes_and_pickpocket_sources():
 
 def test_toolbelt_prices_the_belt_unlock_for_a_held_tool(player):
     from rune_advisor.recommend.tracks import ToolbeltTrack
-    from rune_advisor.recommend.tracks.toolbelt import SLAYER_POINTS_PER_HOUR
+    from rune_advisor import currencies
 
+    SLAYER_POINTS_PER_HOUR = currencies.slayer_points_per_hour(player)  # the player's masters, task by task
     player.vars = {"TOOLBELT_CHARMING_IMP": 0, "TOOLBELT_HERBICIDE": 0}
     player.inventories = {"BANK": {"Charming imp": 1}}
     ctx = Context(player=player, cost=CostModel.default(use_wiki=False))

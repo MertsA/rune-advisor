@@ -169,6 +169,8 @@ def custom_row(m: dict) -> dict:
             **({"actions_per_hour": float(m["actions_per_hour"])} if m.get("actions_per_hour") else {}),
             # Invention twins (mechanics/item_xp.py) remember the method they ride on.
             **({k: m[k] for k in ("base_skill", "base_method") if m.get(k)}),
+            # A sim that is the whole skill's training (mechanics/slayer.py): no guide row stands beside it.
+            **({"whole_skill": True} if m.get("whole_skill") else {}),
             # Consumable-boost twins (consumables.boosted_rows): what the boost uses up per hour, and its label.
             **({"consumes": dict(m["consumes"]), "boost": m.get("boost")} if m.get("consumes") else {}),
             # Measured attention (radv session): game actions per hour and the median gap between inputs.
@@ -210,9 +212,14 @@ def replaced_by_sims(rows: list[dict]) -> tuple[list[dict], list[tuple[str, str,
         if basis(r) in by_basis and r.get("activity"):
             for skill in row_skills(r):
                 by_basis[basis(r)].setdefault(skill, set()).add(r["activity"])
+    # A sim that stands for the whole skill (Slayer: assignments, never a guide's monster of choice).
+    whole = {r["skill"]: r["activity"] for r in rows if r.get("whole_skill") and basis(r) == "simulated"}
     kept, replaced = [], []
     for r in rows:
         name = r.get("activity") or r["method"]
+        if basis(r) == "quoted" and r["skill"] in whole:
+            replaced.append((r["skill"], r["method"], whole[r["skill"]]))
+            continue
         hit = next((a for b in better.get(basis(r), ()) for skill in row_skills(r)
                     for a in by_basis[b].get(skill, ()) if covers(a, name)), None)
         if hit:

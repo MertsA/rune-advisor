@@ -55,11 +55,19 @@ SLAYER_POINTS_QUEST = "Smoking Kills"
 def slayer_points_per_hour(player) -> float:
     """Slayer points an hour of tasks pays this player: half until Smoking Kills is done (a quest the export
     doesn't list counts as done, as before)."""
+    from .mechanics import slayer
+
+    if (rated := slayer.points_per_hour(player)) is not None:  # the masters the player can use, rated task by task
+        return rated[0]
     q = player.quests.get(SLAYER_POINTS_QUEST)
     return SLAYER_POINTS_PER_HOUR * (0.5 if q is not None and not q.done else 1.0)
 
 
 def slayer_points_how(player) -> str:
+    from .mechanics import slayer
+
+    if (rated := slayer.points_per_hour(player)) is not None:
+        return rated[1]
     q = player.quests.get(SLAYER_POINTS_QUEST)
     if q is not None and not q.done:
         return f"Slayer tasks (Laniakea: 11 a task, 55 every 10th, 165 every 50th; half until {SLAYER_POINTS_QUEST})"

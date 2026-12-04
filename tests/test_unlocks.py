@@ -77,11 +77,12 @@ def test_grant_gives_the_quest_the_item_or_the_belt_slot():
 
 
 def test_slayer_points_are_halved_before_smoking_kills():
-    full = currencies.SLAYER_POINTS_PER_HOUR
-    assert currencies.slayer_points_per_hour(PlayerState(name="PlayerOne")) == full  # quest not in the export
-    assert currencies.slayer_points_per_hour(_player()) == full / 2
-    assert currencies.slayer_points_per_hour(_player(done=("Smoking Kills",))) == full
-    assert "half" in currencies.slayer_points_how(_player())
+    levels = dict(Attack=70, Strength=70, Defence=70, Hitpoints=70, Slayer=40)
+    full = currencies.slayer_points_per_hour(_player(done=("Smoking Kills",), **levels))
+    assert full > 0
+    assert currencies.slayer_points_per_hour(_player(**levels)) == pytest.approx(full / 2)
+    assert "half" in currencies.slayer_points_how(_player(**levels))
+    assert "half" not in currencies.slayer_points_how(_player(done=("Smoking Kills",), **levels))
 
 
 def test_track_values_an_unmodelled_unlock_at_the_users_unlock_value():
@@ -340,3 +341,26 @@ def test_an_unlock_is_measured_against_the_player_at_its_levels():
     base = unlocks.with_levels(low, curses)
     assert base.level("Prayer") == 95 and low.level("Prayer") == 40
     assert unlocks.with_levels(_player(Prayer=95), curses) is None
+
+
+def test_slayer_is_trained_on_assignments_not_at_a_monster_of_choice():
+    from rune_advisor.mechanics import slayer
+
+    low = _player(Attack=40, Strength=40, Defence=40, Hitpoints=40, Slayer=20)
+    high = _player(done=("Smoking Kills", "Shilo Village", "Lost City"), Attack=99, Strength=99, Defence=99,
+                   Hitpoints=99, Prayer=95, Slayer=80)
+    assert slayer.combat_level(high) > 110 > slayer.combat_level(low)
+    usable = {r.master for r in slayer.model(high).masters()}
+    assert {"Kuradal", "Duradel", "Sumona"} <= usable and "Laniakea" not in usable and "Morvran" not in usable
+    assert "Kuradal" not in {r.master for r in slayer.model(low).masters()}
+    kuradal = slayer.model(high).rated("Kuradal")
+    assert sum(chance for chance, _, _ in kuradal.tasks) == pytest.approx(1.0)
+    assert all(t.xp_per_hour > 0 for _, _, t in kuradal.tasks) and kuradal.points == 18
+    # Purchased assignments and ones above the Slayer level are never handed out.
+    names = {t.task for _, _, t in kuradal.tasks} | set(kuradal.blocked)
+    assert "Aquanites" not in names and "Airut" not in names
+    fast, tenth, points, _xp = slayer.model(high).streak_plan()
+    assert points >= kuradal.points_per_hour
+    rows = slayer.method_rows(high)
+    assert rows and all(r["whole_skill"] and r["skill"] == "Slayer" for r in rows)
+    assert slayer.streak_average() == pytest.approx(1.5) and slayer.tenth_average() == pytest.approx(7.0)
