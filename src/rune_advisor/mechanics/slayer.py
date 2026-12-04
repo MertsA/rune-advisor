@@ -32,12 +32,16 @@ Not modelled: preferring and cancelling tasks, extending them, ordinary Slayer c
 assignment), Soul Reaper assignments' Slayer xp, the Raptor,
 Mandrith's Wilderness tasks, Turael / Spria (no weightings on the wiki), Slayer challenges, purchased ("toggled
 on") assignments (taken as not bought), Slayer masks and VIP tickets, co-op Slayer, the first four unpaid tasks of
-a new streak, the helmet's Slayer xp from codex souls, preferring the assignment a wanted drop needs.
+a new streak, the helmet's Slayer xp from codex souls.
+
+Preferring (100 points an assignment, the slots shared with blocks): a second, silent roll, and a preferred
+assignment wins if either roll lands on one, so a preferred set of chance p comes up 1 - (1 - p)^2 of the time.
+Only the assignments a wanted drop needs are taken as preferred, their points added to what is wanted.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 
 from .. import datapkg
@@ -132,6 +136,17 @@ class Rated:
     blocked_xp_per_hour: float = 0.0  # the xp an hour with all of them blocked
     unrated: list[str] = field(default_factory=list)  # assignable, but no monster the sim can rate
 
+    def preferring(self, wanted: set[str]) -> "Rated":
+        """This master with `wanted` assignments on the prefer list (those it assigns)."""
+        p = sum(c for c, _, t in self.tasks if t.task in wanted)
+        if not 0 < p < 1:
+            return self
+        q = 1 - (1 - p) ** 2
+        tasks = [(c * (q / p if t.task in wanted else (1 - q) / (1 - p)), n, t) for c, n, t in self.tasks]
+        hours = sum(c * (n / t.kills_per_hour + TASK_OVERHEAD_HOURS) for c, n, t in tasks)
+        xp = sum(c * n * t.xp_per_kill for c, n, t in tasks) / hours
+        return replace(self, tasks=tasks, task_hours=hours, xp_per_hour=xp)
+
     @property
     def tasks_per_hour(self) -> float:
         return 1 / self.task_hours if self.task_hours else 0.0
@@ -169,6 +184,7 @@ class Strategy:
     points_per_hour: float
     book_xp_per_hour: float  # special contracts' combat training books
     needs: dict[str, float]  # {what is wanted: hours of this streak until it is had}
+    prefers: list[str] = field(default_factory=list)  # assignments put on the prefer list (100 points each)
 
     @property
     def hours(self) -> float:
@@ -177,7 +193,7 @@ class Strategy:
 
     @property
     def name(self) -> str:
-        if self.master is self.tenth:
+        if self.master.master == self.tenth.master:
             return f"Slayer assignments from {self.master.master}"
         return f"Slayer assignments from {self.master.master}, every tenth from {self.tenth.master}"
 
@@ -373,9 +389,15 @@ class Model:
 
         if self._strategies is not None:
             return self._strategies
-        tenth, want = self.tenth_master(), self.wants()
+        best_payer, want = self.tenth_master(), self.wants()
+        wanted = {task for _item, task in want.drops}
+        slots = self.block_slots()
         out = []
         for r in self.masters():
+            prefers = sorted(wanted & {t.task for _, _, t in r.tasks} | wanted & {t.task for _, _, t in best_payer.tasks})[:slots]
+            tenth = best_payer.preferring(set(prefers))
+            r = r.preferring(set(prefers))
+            want = replace(self.wants(), points=self.wants().points + (100 * len(prefers) if prefers else 0))
             hours = 9 * r.task_hours + tenth.task_hours
             xp = (9 * r.task_hours * r.xp_per_hour + tenth.task_hours * tenth.xp_per_hour) / hours
             points = (9 * r.points + tenth_average() * tenth.points) / hours
@@ -393,7 +415,7 @@ class Model:
                               if line[0] == item and src in [t.monster for m in (r, tenth) for _, _, t in m.tasks if t.task == task]),
                              default=0.0)
                 needs[f"{item} (only on a {task} assignment)"] = 1 / (kills * chance) if kills and chance else float("inf")
-            out.append(Strategy(r, tenth, xp, points, book, needs))
+            out.append(Strategy(r, tenth, xp, points, book, needs, prefers))
         self._strategies = out
         return out
 
@@ -449,6 +471,7 @@ def method_rows(player: PlayerState) -> list[dict]:
         *([f"first your {now[1]:,} {now[0]} left" + (f" (~{now[2]:.1f}h)" if now[2] is not None else "")] if now else []),
         "chosen for what only assignments give you: " + (", ".join(f"{k} in ~{h:,.0f}h" for k, h in pick.needs.items())
                                                            or "nothing left but xp"),
+        *([f"prefer {', '.join(pick.prefers)} (100 points each): about twice as likely to be assigned"] if pick.prefers else []),
         *([f"against {', '.join(f'{s.master.master} ~{s.hours:,.0f}h' for s in others)}"] if others else []),
         f"~{pick.points_per_hour:,.0f} Slayer points an hour ({r.points:g} a task; every tenth task from {pick.tenth.master}: "
         "x5, x15 on the 50th)",

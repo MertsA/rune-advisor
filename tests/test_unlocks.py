@@ -415,3 +415,23 @@ def test_one_whole_skill_row_sets_the_skills_rate_and_no_blocks_are_assumed():
     assigned = {t.task for _, _, t in kuradal.tasks}
     assert set(kuradal.blocked) <= assigned  # named as advice, still in the rate
     assert kuradal.blocked_xp_per_hour >= kuradal.xp_per_hour
+
+
+def test_preferring_the_assignment_a_wanted_drop_needs(monkeypatch):
+    from rune_advisor.mechanics import slayer
+
+    kw = dict(done=("Smoking Kills", "Shilo Village", "Lost City"), Attack=99, Strength=99, Defence=99,
+              Hitpoints=99, Prayer=95, Slayer=80)
+    plain = slayer.model(_player(**kw)).choice()  # no quest points: no prefer slot
+    assert not plain.prefers
+    monkeypatch.setattr(slayer.Model, "block_slots", lambda self: 8)
+    pick = slayer.model(_player(**kw)).choice()
+    assert pick.prefers == ["Desert strykewyrms", "Jungle strykewyrms"]
+    drop = "Hexcrest (only on a Jungle strykewyrms assignment)"
+    assert pick.needs[drop] < 0.75 * plain.needs[drop]  # about twice as likely to be assigned
+    assert pick.needs["200 Slayer points"] > 0  # the two preferences are paid for
+    sumona = slayer.model(_player(**kw)).rated("Sumona")
+    preferred = sumona.preferring({"Jungle strykewyrms"})
+    p = next(c for c, _, t in sumona.tasks if t.task == "Jungle strykewyrms")
+    q = next(c for c, _, t in preferred.tasks if t.task == "Jungle strykewyrms")
+    assert q == pytest.approx(1 - (1 - p) ** 2) and sum(c for c, _, _ in preferred.tasks) == pytest.approx(1.0)
