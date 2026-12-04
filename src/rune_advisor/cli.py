@@ -1316,7 +1316,7 @@ def slayer_cmd(player: str, master: str = typer.Option(None, help="List this mas
             tasks.add_row(f"{chance:.1%}", f"{amount:.0f}", t.task, f"{t.monster} ({t.style})", f"{t.kills_per_hour:,.0f}",
                           f"{t.xp_per_hour:,.0f}", f"{amount / t.kills_per_hour * 60:.0f}",
                           "-" if t.sustained is None else "yes" if t.sustained else "no",
-                          "special" if t.book_xp_per_kill else "")
+                          t.contract)
         console.print(tasks)
         if r.unrated:
             console.print(f"[dim]no rate for (left out): {', '.join(r.unrated)}[/dim]", highlight=False)

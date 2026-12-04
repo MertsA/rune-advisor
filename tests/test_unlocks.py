@@ -390,4 +390,13 @@ def test_slayer_master_follows_what_only_assignments_give():
     # A special Slayer contract: the tower's monster at 20% more Slayer xp, with a combat book.
     nech = best.rate("Nechryael")
     assert nech.monster == "Nechryael" and nech.book_xp_per_kill == 106.0
-    assert nech.xp_per_kill == pytest.approx(251.6 * 1.2)
+    assert nech.xp_per_kill == pytest.approx(251.6 * 1.2) and nech.contract == slayer.TOWER
+    # Erskine's Wilderness contracts cover what the tower doesn't; Kal'gerion demons need Dungeoneering 90.
+    assert slayer.CONTRACTS["Hellhounds"] == ("Hellhound", 75.0, slayer.WILDERNESS)
+    assert slayer.CONTRACTS["Gargoyles"] == ("Gargoyle", 143.2, slayer.WILDERNESS)
+    for task, (monster, book, where) in slayer.CONTRACTS.items():  # taken only where the contract's monster is the pick
+        if (r := best.rate(task)) is not None:
+            assert (r.contract == where and r.book_xp_per_kill == book) if r.monster == monster else not r.contract
+    kal = best.rate("Kal'gerion demons")  # no Dungeoneering level on this player
+    assert kal is None or not kal.contract
+    assert slayer.CONTRACT_DUNGEONEERING == {"Kal'gerion demons": 90}

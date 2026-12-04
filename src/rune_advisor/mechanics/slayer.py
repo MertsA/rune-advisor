@@ -18,8 +18,8 @@ best monster as if it could be farmed). So a master is rated over everything it 
   master's xp an hour back the most; the list is the advice (`Rated.blocked`). The player's real block list isn't
   exported.
 
-- Special Slayer contracts (Markus at the Slayer Tower, the wiki's page): an assignment that is exactly one of the
-  tower's eight monsters can be fought there under a contract for 20% more Slayer xp and a combat training book
+- Special Slayer contracts (Markus at the Slayer Tower, Erskine for the Wilderness; the wiki's pages): an assignment
+  that is exactly one of their monsters can be fought there under a contract for 20% more Slayer xp and a combat training book
   (xp a kill, `CONTRACTS`); taken where that pays more Slayer xp an hour than the assignment's best monster.
 - Which master (the user, 2026-12-03): not the best xp rate and not the best points rate as such. The player has
   things only assignments give: Slayer xp to a level, Slayer points for what they haven't bought (tool belt
@@ -51,11 +51,22 @@ CANDIDATES = 4  # monsters of an assignment tried in the combat sim (the best Sl
 ACTIVITY = "Slayer assignments"
 # An Elite Dungeon's monsters and minibosses all drop these: a run through a dungeon, not a spot to stand at
 # (Alanogard the Black and the Engorged lava strykewyrm count for "black dragons" and "lava strykewyrms").
-# Special Slayer contracts: {assignment: (the Slayer Tower monster, combat book xp a kill)}; +20% Slayer xp.
-CONTRACTS = {"Crawling hands": ("Crawling hand", 3.9), "Banshees": ("Banshee", 19.0), "Infernal mages": ("Infernal Mage", 20.0),
-             "Bloodveld": ("Bloodveld", 34.2), "Aberrant spectres": ("Aberrant spectre", 45.9), "Gargoyles": ("Gargoyle", 95.5),
-             "Nechryael": ("Nechryael", 106.0), "Abyssal demons": ("Abyssal demon", 128.6)}
+# Special Slayer contracts: {assignment: (the monster, combat book xp a kill, where)}; +20% Slayer xp. Markus's
+# are for kills inside the Slayer Tower, Erskine's (Edgeville) for kills in the Wilderness; one contract at a time.
+# Where both offer a monster, Erskine's book pays more (and a player killer can take the contract).
+TOWER, WILDERNESS = "the Slayer Tower (Markus)", "the Wilderness (Erskine)"
+CONTRACTS = {"Crawling hands": ("Crawling hand", 3.9, TOWER), "Banshees": ("Banshee", 19.0, TOWER),
+             "Infernal mages": ("Infernal Mage", 20.0, TOWER), "Bloodveld": ("Bloodveld", 34.2, TOWER),
+             "Aberrant spectres": ("Aberrant spectre", 45.9, TOWER), "Nechryael": ("Nechryael", 106.0, TOWER),
+             "Gargoyles": ("Gargoyle", 143.2, WILDERNESS), "Abyssal demons": ("Abyssal demon", 192.9, WILDERNESS),
+             "Greater demons": ("Greater demon", 75.0, WILDERNESS), "Hellhounds": ("Hellhound", 75.0, WILDERNESS),
+             "Waterfiends": ("Waterfiend", 75.0, WILDERNESS), "Black demons": ("Black demon", 97.5, WILDERNESS),
+             "Dark beasts": ("Dark beast", 210.0, WILDERNESS), "Ice strykewyrms": ("Ice strykewyrm", 240.0, WILDERNESS),
+             "Lava strykewyrms": ("Lava strykewyrm", 262.5, WILDERNESS),
+             "Kal'gerion demons": ("Kal'gerion demon", 300.0, WILDERNESS)}
+CONTRACT_DUNGEONEERING = {"Kal'gerion demons": 90}
 CONTRACT_XP = 1.2
+MAX_GUIDE_KILLS = 1500.0  # kills an hour above this aren't believed (drops.py's rule): "Greater demons (Berserkers)" gave 8,000
 # Drops that only fall on assignment and that a player without a full Slayer helmet wants: {item: assignment}.
 TASK_ONLY_WANTS = {"Hexcrest": "Jungle strykewyrms", "Focus sight": "Desert strykewyrms"}
 ELITE_DUNGEON_DROP = "Dungeoneering token"
@@ -103,6 +114,7 @@ class TaskRate:
     style: str
     sustained: bool | None = None
     book_xp_per_kill: float = 0.0  # a special Slayer contract's combat training book
+    contract: str = ""  # where the contract's kills are made
 
     @property
     def xp_per_hour(self) -> float:
@@ -217,7 +229,7 @@ class Model:
             if not m.get("slayer_xp") or not record.get("life_points") or name in bosses() or cannot_farm(name) \
                     or source_quests(self.p, name) or (m.get("slayer_level") or 0) > self.p.level("Slayer") \
                     or (m.get("members", True) and not self.p.members) or spawned_from(name) \
-                    or name.endswith(ELITE_DUNGEONS) \
+                    or name.endswith(ELITE_DUNGEONS) or name.endswith("(summoned)") \
                     or any(line[0] == ELITE_DUNGEON_DROP for line in sources.get(name, ())):
                 continue
             out.append((name, record, m["slayer_xp"]))
@@ -230,12 +242,16 @@ class Model:
 
             best = None
             tower = CONTRACTS.get(task)
+            if tower and self.p.level("Dungeoneering") < CONTRACT_DUNGEONEERING.get(task, 0):
+                tower = None
             candidates = self.monsters(task)
             if tower and tower[0] not in [n for n, _ in candidates] and (rec := combat.monster(tower[0])) \
                     and (tables()["monsters"].get(tower[0], {}).get("slayer_level") or 0) <= self.p.level("Slayer"):
                 candidates.append((tower[0], rec))
             for name, m in candidates:
                 overhead, aoe, guide = self.anchors().get(name, (combat.DEFAULT_OVERHEAD_SECONDS, 1.0, None))
+                if guide is not None and guide > MAX_GUIDE_KILLS:  # a guide row whose xp isn't this monster's kills
+                    overhead, aoe, guide = combat.DEFAULT_OVERHEAD_SECONDS, 1.0, None
                 style = combat.best_style(self.p, m)[0]
                 fought = combat.best_buffed(self.p, name, m, style, overhead, aoe, guide, on_task=True)
                 if fought is None:
@@ -247,7 +263,8 @@ class Model:
                     kph *= keep.uptime
                 contract = tower is not None and name == tower[0]
                 r = TaskRate(task, name, kph, tables()["monsters"][name]["slayer_xp"] * (CONTRACT_XP if contract else 1.0),
-                             style, keep.sustainable if keep is not None else None, tower[1] if contract else 0.0)
+                             style, keep.sustainable if keep is not None else None, tower[1] if contract else 0.0,
+                             tower[2] if contract else "")
                 if best is None or r.xp_per_hour > best.xp_per_hour:
                     best = r
             self._rates[task] = best
@@ -421,7 +438,7 @@ def method_rows(player: PlayerState) -> list[dict]:
     now = mdl.current()
     r = pick.master
     slowest = sorted(r.tasks, key=lambda t: t[2].xp_per_hour)[:3]
-    contracts = sorted({t.task for _, _, t in r.tasks if t.book_xp_per_kill})
+    contracts = sorted({f"{t.task} in {t.contract}" for _, _, t in r.tasks if t.contract})
     others = sorted((s for s in mdl.strategies() if s is not pick), key=lambda s: s.hours)[:3]
     assumptions = [
         *([f"first your {now[1]:,} {now[0]} left" + (f" (~{now[2]:.1f}h)" if now[2] is not None else "")] if now else []),
@@ -433,8 +450,8 @@ def method_rows(player: PlayerState) -> list[dict]:
         f"{len(r.tasks)} assignments by their weighting; ~{r.task_hours * 60:.0f} min a task with "
         f"{TASK_OVERHEAD_HOURS * 60:.0f} min ASSUMED to get one and get there",
         *([f"block (ASSUMED done, {len(r.blocked)} of your {mdl.block_slots()} slots): {', '.join(r.blocked)}"] if r.blocked else []),
-        *([f"with a special Slayer contract from Markus (+20% Slayer xp, ~{pick.book_xp_per_hour:,.0f} combat book xp an hour) "
-           f"on: {', '.join(contracts)}"] if contracts else []),
+        *([f"with a special Slayer contract (+20% Slayer xp, ~{pick.book_xp_per_hour:,.0f} combat book xp an hour) "
+           f"on: {', '.join(contracts)}; a Wilderness one can be lost to a player killer"] if contracts else []),
         "slowest: " + ", ".join(f"{t.task} at {t.monster} ({t.xp_per_hour:,.0f} xp/h)" for _, _, t in slowest),
         *([f"no rate for: {', '.join(r.unrated)} (left out)"] if r.unrated else [])]
     return [row("Slayer", pick.name, 1, None, pick.xp_per_hour, activity=ACTIVITY, whole_skill=True, assumptions=assumptions)]
