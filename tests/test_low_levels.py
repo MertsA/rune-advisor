@@ -183,3 +183,34 @@ def test_gear_worn_later_is_measured_against_gear_of_its_time():
     saved_later = gear_track.upgrade_hours_saved(ctx, "melee", 20.0, [name])
     cap = typical_damage("melee", 90) / typical_damage("melee", 80) - 1
     assert 0 < cap < 0.5 and 0 < saved_later < saved_now * 0.2
+
+
+def test_construction_contracts_use_up_planks():
+    """The guide quotes contracts in xp an hour; a contract is 15,000 xp plus its planks' own (the wiki's page), so
+    each row is costed in planks. The outfit's rows need the outfit; mahogany contracts don't end at level 100."""
+    rows = {r["method"]: r for r in json.loads(datapkg.path("wiki_rates.json").read_text()) if r["skill"] == "Construction"}
+    teak = rows["Construction Contracts (teak plank, lodestone travel)"]
+    (variant,) = teak["recipe"]["variants"]
+    (plank, n), = variant["materials"]
+    assert plank == "Teak plank" and variant["xp"] == 15_000 + n * 90
+    assert rows["Construction Contracts (mahogany plank, master constructor's outfit)"]["needs_item"] == "Master constructor's outfit"
+    assert rows["Construction Contracts (mahogany plank, instant teleports)"]["level_max"] is None
+    assert rows["Construction Contracts (eternal plank, lodestone travel)"]["hand"]
+
+    p = _player(60, Construction=60)
+    p.skills["Construction"] = Skill("Construction", 60, xp_at("Construction", 60))
+    usable = {m["method"] for m in CostModel.default(player=p).available_methods("Construction", 60)}
+    assert "Construction Contracts (teak plank, lodestone travel)" in usable
+    assert "Construction Contracts (teak plank, master constructor's outfit)" not in usable
+    p.inventories = {"BANK": {"Master constructor's outfit": 1}}
+    usable = {m["method"] for m in CostModel.default(player=p).available_methods("Construction", 60)}
+    assert "Construction Contracts (teak plank, master constructor's outfit)" in usable
+
+
+def test_a_daily_search_and_a_clue_chest_are_not_hourly_sources():
+    """The aquarium's mermaid's purse is searched once a day (the wiki calls it scenery, like a tree: it was 21,665
+    mahogany planks at 60 an hour), and the Triskelion chest opens with clue rewards, not daily."""
+    from rune_advisor import drops
+
+    assert drops.source_kind("Mermaid's purse") == "other"  # searched once a day, not 60 an hour
+    assert drops.EXCLUDED_SOURCES.search("Triskelion Treasures")

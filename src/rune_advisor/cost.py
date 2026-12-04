@@ -260,6 +260,13 @@ def typical_rate(row: dict) -> float:
     return float(lo if lo is not None else hi)
 
 
+def _holds(player, item: str) -> bool:
+    """Whether the player holds an item of this name, or one whose name starts with it (an outfit's pieces and
+    its add-ons carry the outfit's name)."""
+    want = item.lower()
+    return any(name.lower().startswith(want) for name in getattr(player, "holdings", {}) or {})
+
+
 @dataclass
 class CostModel:
     rates: dict[str, list[tuple[int, float]]] = field(default_factory=dict)
@@ -326,6 +333,9 @@ class CostModel:
                         ((got := player.achievements.get(name)) is not None and got.completed)
                     if not done:  # an altar a task set opens (the Chaos altar's 350% is the Elite Wilderness set's)
                         excluded.append((r["skill"], r["method"], [name]))
+                    elif (item := r.get("needs_item")) and not _holds(player, item):
+                        # A rate that is for an item's own effect (the master constructor's outfit's teleports).
+                        excluded.append((r["skill"], r["method"], [item]))
                     elif missing := requirements.unmet(r.get("requirements"), player, tuple(row_skills(r))):
                         excluded.append((r["skill"], r["method"], missing))
                     elif getattr(player, "ironman", False) and (th := requirements.th_only_items(r.get("requirements"))

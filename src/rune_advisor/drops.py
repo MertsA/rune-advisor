@@ -359,9 +359,16 @@ def hunter_creature(source: str) -> dict | None:
     return known.get(source) or known.get(source.removesuffix(" (Hunter)"))
 
 
+# Scenery that is searched once a day, not gathered: the wiki's infobox calls it scenery like a tree. The aquarium's
+# mermaid's purse (20 teak or mahogany planks a day) was 21,665 mahogany planks at "60 an hour".
+DAILY_SCENERY = {"Mermaid's purse"}
+
+
 def source_kind(source: str) -> str:
     if source in bosses():
         return "monster"  # "The Twin Furies" page vs the boss: bosses get the boss rules whatever the page is
+    if source in DAILY_SCENERY:
+        return "other"  # once a day (Gatherer._daily_options)
     if (c := hunter_creature(source)) and c["method"] == "Big Game Hunting":
         return "big game"
     kind = source_kinds().get(source)
