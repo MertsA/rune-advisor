@@ -169,35 +169,88 @@ def rate(player: PlayerState, source: str) -> Rate | None:
 
 
 def supply_hours(ctx, source: str, hours: float) -> tuple[float, str] | None:
-    """(hours of getting supplies for `hours` of runs, a note): what the guide uses up a run, from the bank first
-    and then at the gatherer's cost; inputs with no source are named, not costed. None outside a dungeon."""
+    """(hours of getting supplies for `hours` of runs, a note): what the guide uses up a run, from the bank first,
+    the rest planned by the gatherer as one need, so a level or a recipe the supplies want (elder overloads:
+    Herblore 106 and their recipe; a ripper demon's contract: Summoning and Slayer 96) is paid for once. Where the
+    guide's overload is beyond the player, the best one held or makeable now stands in, and the note says so.
+    Inputs the gatherer has no source for are named, not costed. None outside a dungeon."""
     r = rate(ctx.player, source)
     if r is None:
         return None
+    from .recommend import gathering
+
     runs = hours * r.runs_per_hour
-    cost, made, held, unknown = 0.0, [], [], []
+    held, swapped, need = [], [], {}
     for item, per_run in (data()["dungeons"][r.dungeon].get("inputs_per_run") or {}).items():
-        need = per_run * runs
-        have = min(need, ctx.player.holdings.get(item, 0))
+        want = per_run * runs
+        have = min(want, ctx.player.holdings.get(item, 0))
         if have >= 0.5:
             held.append(f"{have:,.0f} {item}")
-        need -= have
-        if need < 0.5:
+        want -= have
+        if want < 0.5:
             continue
-        src = ctx.gatherer.complete_source(item)
-        if src is None:
-            unknown.append(item)
-            continue
-        from .recommend import gathering
-
-        h = need * (src.hours_per_unit + src.coins_per_unit / gathering.COINS_PER_HOUR)
-        cost += h
-        made.append(f"{need:,.0f} {item} (~{h:.1f}h)")
+        if (other := _stand_in(ctx, item, want)) is not None and other != item:
+            want *= 6 / int(other[-2])  # the guide counts six-dose flasks
+            have = min(want, ctx.player.holdings.get(other, 0))
+            swapped.append(f"{other} for {item}")
+            if have >= 0.5:
+                held.append(f"{have:,.0f} {other}")
+            want -= have
+            item = other
+        if want >= 0.5:
+            need[item] = need.get(item, 0) + max(1, round(want))
+    cost, made, unknown, first = 0.0, [], [], []
+    if need:
+        g = ctx.gatherer.plan(need)
+        cost = g.hours + g.coins / gathering.COINS_PER_HOUR
+        # A level the dungeon itself wants (`needs`: the caller costs it) isn't paid again for the supplies.
+        mine = needs(ctx.player, source)
+        again = {s for s, u in g.unlocks.items() if mine.get(s, 0) >= u.level}
+        cost = max(0.0, cost - sum(g.unlock_costs.get(s, 0.0) for s in again))
+        unknown = sorted(g.short)
+        made = [f"{n:,} {item}" for item, n in need.items() if item not in g.short]
+        first = [st for st in g.steps if st.startswith(("first ", "boost ", "also needs "))
+                 and not any(f" {s} " in st and "recipe" not in st for s in again)]
     note = f"supplies: what the guide uses in ~{runs:,.0f} runs of {r.dungeon}"
     if made:
-        note += ": " + ", ".join(made)
+        note += f": {', '.join(made)} (~{cost:.1f}h" + (f"; {'; '.join(first)}" if first else "") + ")"
+    if swapped:
+        note += "; ASSUMED as good here: " + ", ".join(swapped)
     if held:
         note += "; from the bank: " + ", ".join(held)
     if unknown:
         note += " [no source, not costed: " + ", ".join(unknown) + "]"
     return cost, note
+
+
+OVERLOADS = "overload"  # the guide's combat potion: any overload does its job, a tier lower by two levels a step
+
+
+def _stand_in(ctx, item: str, want: float) -> str | None:
+    """For an overload the player can't make yet (a level or a recipe short), the overload cheapest to have `want`
+    of now: one held, else one whose chain is complete. None when the item is no overload or is itself in reach."""
+    if OVERLOADS not in item.lower():
+        return None
+    src = ctx.gatherer.source(item)
+    if src is not None and src.complete:
+        return None
+    from .level_boosts import boosts
+
+    held = ctx.player.holdings
+    best = None
+    for b in boosts():
+        if OVERLOADS not in b["name"].lower() or not b.get("static"):
+            continue
+        for name in (f"{b['name']} (6)", f"{b['name']} (4)", f"{b['name']} flask (6)"):
+            flasks = want * 6 / int(name[-2])  # the guide counts six-dose flasks
+            other = ctx.gatherer.source(name)
+            short = max(0.0, flasks - held.get(name, 0))
+            if short and (other is None or not other.complete):
+                continue
+            hours = short * (other.cost_per_unit if other is not None else 0.0)
+            rank = (hours, -(b["percent"] + b["flat"]))
+            if best is None or rank < best[0]:
+                best = (rank, name)
+    if best is None:  # none in reach: the plain overload, whose Herblore 96 the guide asks for anyway
+        return "Overload (4)" if ctx.gatherer.source("Overload (4)") is not None else None
+    return best[1]

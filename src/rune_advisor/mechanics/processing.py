@@ -82,9 +82,17 @@ def runes_per_essence(rune: str, level: int) -> int:
     return max(1, sum(1 for lv in RUNE_LEVELS.get(rune, [1]) if level >= lv))
 
 
+ASSUMED_KILLS_PER_HOUR = 60.0  # a kill-bound recipe with no player or no record of the creature
+
+
 def action_seconds(recipe: dict, player: PlayerState | None = None) -> float:
     """Seconds per action including its share of the trip."""
     skill = recipe["skill"]
+    if target := recipe.get("kill"):  # done by killing something (a binding contract's creature): one kill an action
+        from .combat import kills_per_hour
+
+        rate = kills_per_hour(player, target) if player is not None else None
+        return 3600 / (rate[0] if rate and rate[0] > 0 else ASSUMED_KILLS_PER_HOUR)
     where = place(recipe)
     if skill == "Runecraft" and "altar" in (recipe.get("facility") or "").lower():
         per_trip = essence_per_trip(player) if player else trips.INVENTORY

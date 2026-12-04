@@ -33,7 +33,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cache
-from .. import datapkg
+from .. import datapkg, recipe_unlocks
 
 from ..models import PlayerState
 from ..xp import level_at_xp
@@ -181,6 +181,7 @@ def catalogue() -> list[dict]:
                     and not one_time_build(r)]
     out = [{**r, "output": _alias(r["output"])} if _alias(r["output"]) != r["output"] else r for r in out]
     out = [_blueprint_ticks(r) if r["output"] in REPEATABLE_BLUEPRINTS else r for r in out]
+    out = [_binding(r) if r["output"].startswith(BINDING_CONTRACT) else r for r in out]
     from ..currencies import arc_recipes, shop_recipes
 
     out += shop_recipes() + arc_recipes()  # reward shops: N of a currency -> the item (currencies.py earns it)
@@ -325,6 +326,20 @@ TOOL_BELT = {"Pestle and mortar", "Hammer", "Tinderbox", "Knife", "Chisel", "Saw
 # A facility that only works once an achievement is done: the Uzer clay golem enhances an ancient staff for
 # players with the Elite Desert set (the wiki's Enhanced ancient staff page). A hand list; the recipe data has no such field.
 FACILITY_ACHIEVEMENTS = {"Clay golem": "Desert Set Tasks - Elite"}
+# Ancient Summoning (the Binding contract page): a contract is made at an obelisk and bound by killing the Slayer
+# creature it is for, one kill a contract, both once the Infernal Source's Dagon Bye mystery is solved. The wiki's
+# recipe for a bound contract names the creature as its facility and gives one tick: it is a kill (`kill` on the
+# recipe, timed by mechanics/processing.action_seconds at the player's kill rate).
+BINDING_CONTRACT = "Binding contract"
+BINDING_ACHIEVEMENT = "Dagon Bye"
+
+
+def _binding(r: dict) -> dict:
+    if r["output"] == BINDING_CONTRACT:
+        return {**r, "achievement": BINDING_ACHIEVEMENT}
+    if r["output"].startswith(BINDING_CONTRACT + " (") and r.get("facility"):
+        return {**r, "achievement": BINDING_ACHIEVEMENT, "kill": r["facility"]}
+    return r
 
 
 def _usable(recipe: dict, player: PlayerState, levels: bool = True) -> bool:
@@ -339,8 +354,12 @@ def _usable(recipe: dict, player: PlayerState, levels: bool = True) -> bool:
         return False
     if levels and any(player.level(s) < lvl for s, lvl in recipe["other_skills"]):
         return False
-    if (name := FACILITY_ACHIEVEMENTS.get(recipe.get("facility") or "")) and \
+    if (name := FACILITY_ACHIEVEMENTS.get(recipe.get("facility") or "") or recipe.get("achievement")) and \
             (got := player.achievements.get(name)) is not None and not got.completed:
+        return False
+    # A recipe still to learn (a combination potion's, recipe_unlocks.py) is no training method; the gatherer
+    # (`levels` False) costs learning it, once a plan.
+    if levels and recipe_unlocks.locked(player, recipe["output"]):
         return False
     # Unknown quest titles (renamed pages, miniquests) don't block a recipe.
     return all(q not in player.quests or player.quests[q].done for q in recipe["quests"])

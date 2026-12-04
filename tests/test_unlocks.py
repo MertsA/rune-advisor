@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from rune_advisor import currencies, unlocks
+from rune_advisor import currencies, recipe_unlocks, unlocks
 from rune_advisor.mechanics import farming
 from rune_advisor.models import Achievement, PlayerState, Quest, QuestStatus, Skill
 from rune_advisor.recommend.base import Context
@@ -34,6 +34,7 @@ def test_keys_are_unique_and_predecessors_exist():
     assert len(unlocks.BY_KEY) == len(unlocks.UNLOCKS)
     assert all(u.after is None or u.after in unlocks.BY_KEY for u in unlocks.UNLOCKS)
     assert all(u.quests or u.achievement or u.levels or u.buy for u in unlocks.UNLOCKS)
+    assert all(u.recipe is None or u.recipe in recipe_unlocks.data()["recipes"] for u in unlocks.UNLOCKS)
 
 
 def test_a_new_account_is_offered_the_first_of_each_chain():
@@ -87,7 +88,7 @@ def test_slayer_points_are_halved_before_smoking_kills():
 
 def test_track_values_an_unmodelled_unlock_at_the_users_unlock_value():
     p = _player(done=tuple(QUESTS), sets=tuple(SETS), bank={"Bonecrusher": 1, "Charming imp": 1, "Anti-poison totem": 1,
-                                                             "Twisted bird skull necklace": 1}, Agility=1, Necromancy=99)
+                                                             "Twisted bird skull necklace": 1}, Agility=1, Necromancy=99, Herblore=96)
     p.skills["Agility"] = Skill("Agility", 29, xp_at("Agility", 29))
     ctx = Context(player=p, cost=CostModel.default(use_wiki=False), unlock_value_hours=3.0)
     (dive,) = UnlocksTrack.candidates(ctx)

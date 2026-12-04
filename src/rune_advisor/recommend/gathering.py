@@ -58,6 +58,7 @@ from ..drops import (ASSUMED_RATES, CASKETS_PER_HOUR, CHEST_OPEN_HOURS, DAILY_KI
                      estimated_kills_per_hour, kills_per_hour, source_kind, sources_of, tables)
 from .. import claims, currencies, kingdom, respect, traits
 from .. import disassembly as dis
+from .. import recipe_unlocks
 from .. import sim
 from ..gear import equipment
 from ..level_boosts import plan_boost, reach
@@ -208,6 +209,7 @@ def shop_quest(shop: str) -> str | None:
 # A source that wants a level beats one usable now when training the level costs less than this many units'
 # saving (Gatherer._pick): the amount isn't known where one unit's source is chosen.
 UNLOCK_BREAKEVEN_UNITS = 5
+RECIPE_TRIP_HOURS = 2 / 60  # to the Recipe Shop and back
 IRONMAN_UNLOCK_FACTOR = 5.0  # an ironman's levels cost their supplies too: the rate-only estimate times this
 
 
@@ -230,10 +232,12 @@ class Source:
     passive: bool = False  # comes in without play (Managing Miscellania): its calendar time isn't a cost
     flag: str | None = None  # a flagged estimate stands in for missing data (drops.ASSUMED_RATES): why
     kingdom: tuple[str, str] | None = None  # Managing Miscellania's (category, setting) bringing it in
+    # Recipes the chain needs that the player has yet to learn (recipe_unlocks.py): paid for once per plan.
+    recipes: frozenset[str] = frozenset()
 
     @property
     def complete(self) -> bool:
-        return not self.unsourced and not self.unlock
+        return not self.unsourced and not self.unlock and not self.recipes
 
     @property
     def cost_per_unit(self) -> float:
@@ -262,6 +266,8 @@ class Gathering:
     # Levels the plan's recipes and resources need that the player lacks, by skill.
     unlocks: dict[str, Unlock] = field(default_factory=dict)
     unlock_hours: float = 0.0  # training or boosting for them
+    recipes: dict[str, str] = field(default_factory=dict)  # recipes to learn first: recipe -> the item needing it
+    unlock_costs: dict[str, float] = field(default_factory=dict)  # what each skill's level took of unlock_hours
     kingdom: kingdom.Ledger | None = None  # the kingdom's bookings once this plan is done (Context.kingdom)
 
     def add_unlock(self, skill: str, u: Unlock) -> None:
@@ -734,6 +740,7 @@ class Gatherer:
             if not _usable(r, p, levels=False) or r.get("daily"):
                 continue  # daily-capped conversions (Desert amulets) aren't an hourly source
             unlock = {s: lvl for s, lvl, _ in gates(r, p)}
+            learn = {name} if (name := recipe_unlocks.locked(p, r["output"])) else set()
             r = effective(p, r, for_xp=False)  # the item is wanted, so a pouch keeps its full shard cost
             hours = _recipe_seconds(r, p) / 3600
             xp = {r["skill"]: r["xp"]}
@@ -747,13 +754,15 @@ class Gatherer:
                 for s, v in sub.xp_per_unit.items():
                     xp[s] = xp.get(s, 0) + qty * v
                 unsourced |= sub.unsourced
+                learn |= sub.recipes
                 for s, lvl in sub.unlock.items():
                     unlock[s] = max(unlock.get(s, 0), lvl)
             out = r["output_qty"]
             how = (f"convert from {', '.join(m for m, _ in r['materials'])}" if r.get("conversion")
-                   else f"make with {r['skill']}")
+                   else f"bind by killing {r['kill']}" if r.get("kill") else f"make with {r['skill']}")
             options.append(Source("craft", how, hours / out, xp_per_unit={s: v / out for s, v in xp.items()},
-                                  recipe=r, unsourced=frozenset(unsourced), unlock=unlock))
+                                  recipe=r, unsourced=frozenset(unsourced), unlock=unlock,
+                                  recipes=frozenset(learn)))
         options += self._daily_options(item)
         options += self._research_options(item)
         options += self._keyed_chest_options(item)
@@ -827,16 +836,31 @@ class Gatherer:
                 hours += known[key]
         return hours * (IRONMAN_UNLOCK_FACTOR if p.ironman else 1.0)
 
+    def _recipe_estimate(self, name: str) -> float:
+        """Rough hours to learn a recipe (recipe_unlocks.cost): its coins as money making, its pages or item at
+        their source's cost. For ranking sources; a plan that uses one costs it properly (_cost_recipe)."""
+        known = self.__dict__.setdefault("_recipe_estimates", {})
+        if name not in known:
+            known[name] = 0.0  # a page's own chain can't lean on the recipe
+            coins, items = recipe_unlocks.cost(self.ctx.player, name)
+            hours = coins / COINS_PER_HOUR
+            for item, n in items.items():
+                src = self.source(item)
+                hours += n * src.cost_per_unit if src is not None else 0.0
+            known[name] = hours
+        return known[name]
+
     def _pick(self, options: list[Source], units: float, real: bool = False) -> Source | None:
         """The option that gets `units` of the item cheapest, a level it wants trained once on top. Chains with an
         unsourced input lose to any without. (Before 2026-12-03 any source usable now beat every source wanting
         a level: a level 10 account got steel bars from implings at two hours each, not by smelting.)"""
         def unlock(o: Source) -> float:
+            learning = sum(self._recipe_estimate(name) for name in o.recipes)
             if not o.unlock:
-                return 0.0
+                return learning
             if not real or self._unlocking:
-                return self._unlock_estimate(o)
-            total = 0.0
+                return learning + self._unlock_estimate(o)
+            total = learning
             for s, lvl in o.unlock.items():
                 if self.ctx.player.level(s) < lvl:
                     if (s, lvl) not in self._unlock_hours:
@@ -1080,6 +1104,8 @@ class Gatherer:
             # Exports since 2026-10-31 carry the storage as INVENT_MATERIAL_* vars (inventory MATERIALS_STORAGE).
             g.steps.append("note: this export has no Invention materials storage, so materials already stored "
                            "are counted as 0; re-export (or re-plan after disassembling) to cover any shortfall")
+        for name, why in list(g.recipes.items()):
+            self._cost_recipe(g, name, why, stock)
         unlocks = {s: u for s, u in g.unlocks.items() if s != training}
         if unlocks and not self._unlocking:
             self._unlocking = True
@@ -1097,6 +1123,32 @@ class Gatherer:
             self.gaps[item] = (units + n, goals | set(short))
         return g
 
+    def _cost_recipe(self, g: Gathering, name: str, why: str, stock: dict[str, int]) -> None:
+        """Learn a recipe once for the plan (recipe_unlocks.py): the Recipe Shop's coins, and for a page recipe
+        the unreadable pages it is expected to take (or the item it is read from), gathered like any other need."""
+        coins, items = recipe_unlocks.cost(self.ctx.player, name)
+        g.coins += coins
+        g.hours += RECIPE_TRIP_HOURS
+        head = f"first learn the {name} recipe for {why}: {coins:,} coins at the Recipe Shop in Prifddinas" if coins \
+            else f"first learn the {name} recipe for {why}"
+        need = {}
+        for item, n in items.items():
+            want = math.ceil(n)
+            take = min(want, stock.get(item, 0))
+            stock[item] = stock.get(item, 0) - take
+            if want > take:
+                need[item] = want - take
+            head += (f", after ~{n:g} unreadable pages (a page is a random recipe not found yet; pages found but "
+                     f"not bought aren't exported)" if item == recipe_unlocks.data().get("page_item")
+                     else f", reading {want:,} {item}")
+        steps = [head]
+        if need:
+            sub = self._plan(need, stock, {})
+            steps += ["  " + st for st in sub.steps]
+            sub.steps = []
+            self._merge(g, sub)
+        g.steps[:0] = steps
+
     def _cost_unlock(self, g: Gathering, skill: str, u: Unlock, stock: dict[str, int]) -> None:
         """Train to the level, or (boostable gates) boost for as long as the work needing it takes: cheaper wins.
         Potions still to make are gathered like any other need (their missing inputs end up in `g.short`)."""
@@ -1104,6 +1156,7 @@ class Gatherer:
             self._unlock_hours[skill, u.level] = self.ctx.level_plan(skill, u.level).hours
         train = self._unlock_hours[skill, u.level]
         boost = plan_boost(self, skill, u.level, u.hours) if u.boostable else None
+        g.unlock_costs[skill] = train if boost is None else min(train, boost.hours)
         if boost is not None and boost.hours < train:
             g.unlock_hours += boost.hours - boost.make_hours
             g.calendar_hours += boost.calendar_hours
@@ -1129,6 +1182,8 @@ class Gatherer:
             g.short[name] = g.short.get(name, 0) + k
         for s, u in sub.unlocks.items():
             g.add_unlock(s, u)
+        for name, why in sub.recipes.items():
+            g.recipes.setdefault(name, why)
         for s, v in sub.xp.items():
             g.xp[s] = g.xp.get(s, 0) + v
         for f, v in sub.reputation.items():
@@ -1169,6 +1224,8 @@ class Gatherer:
             if src.kind == "craft":
                 r = src.recipe
                 actions = math.ceil(n / r["output_qty"])
+                if name := recipe_unlocks.locked(self.ctx.player, r["output"]):
+                    g.recipes.setdefault(name, item)
                 for s, lvl, boostable in gates(r, self.ctx.player):
                     g.add_unlock(s, Unlock(lvl, item, actions * _recipe_seconds(r, self.ctx.player) / 3600, boostable))
                 g.hours += actions * _recipe_seconds(r, self.ctx.player) / 3600
@@ -1203,6 +1260,12 @@ class Gatherer:
                     place = f" at {where}" if where else ""
                     g.steps.append(f"buy {n:,} {item}{place} for {price}" if r.get("currency_shop")
                                    else f"get {n:,} {item}{place} for {price}")
+                    self._merge(g, self._plan(need, stock, extra))
+                    continue
+                if r.get("kill"):  # a binding contract: bound by killing its creature with a blank contract held
+                    g.steps.append(f"bind {n:,} {item} by killing {actions:,} {r['kill']} with blank contracts in the "
+                                   f"backpack (~{actions * _recipe_seconds(r, self.ctx.player) / 3600:.1f}h)"
+                                   + (f", gathering {', '.join(f'{v:,} {k}' for k, v in need.items())}" if need else ""))
                     self._merge(g, self._plan(need, stock, extra))
                     continue
                 g.steps.append(f"make {n:,} {item}{at} ({r['skill']}, ~{actions * _recipe_seconds(r, self.ctx.player) / 3600:.1f}h)"

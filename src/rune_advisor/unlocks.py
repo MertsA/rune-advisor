@@ -47,6 +47,8 @@ class Unlock:
     make: tuple[str, ...] = ()  # items got and used up for it (costed by the gatherer); had only when a var says so
     holding: tuple[str, ...] = ()  # offered only to a player holding an item whose name starts with one of these
     after: str | None = None  # another unlock that comes first (offered only once that one is had)
+    recipe: str | None = None  # a recipe to learn (recipe_unlocks.py): had once the export shows it bought
+    potion: str | None = None  # a combat potion it lets the player make (data/boosts.json): a what-if drinks it
     style: str | None = None  # only for players whose strongest combat style this is ("melee")
     notes: tuple[str, ...] = ()
 
@@ -97,6 +99,25 @@ UNLOCKS: tuple[Unlock, ...] = (
            affects=("Slayer",), weight=0.0, style="necromancy",
            notes=("measured on Slayer training; the lens drops more often on a Scabarite assignment, not counted; "
                   "an export from before plugin 0.5.0 doesn't say: set spectral_lens = true under your boosts once it is on",)),
+    Unlock("overloads", "Get 96 Herblore for overloads",
+           "Overload: every combat skill +15% + 3 for six minutes a dose, re-applied so it never drains; made from an "
+           "extreme potion of each combat skill and a torstol, no recipe to buy",
+           levels={"Herblore": 96}, potion="Overload", affects=COMBAT_SKILLS, weight=0.5,
+           notes=("measured on training spots and simulated bosses, drunk only where the kills pay for the doses "
+                  "(an ironman's making time is the sim's flat guess a potion, not the overload's own chain); "
+                  "bosses rated from a guide already assume them",)),
+    Unlock("supreme_overloads", "Buy the supreme overload recipe",
+           "Supreme overload: +16% + 4, an overload and a super potion of each combat skill in a crystal flask; the "
+           "recipe is 900,000 coins at the Recipe Shop in Prifddinas",
+           levels={"Herblore": 98}, recipe="Supreme overload potion", potion="Supreme overload potion",
+           affects=COMBAT_SKILLS, after="overloads", weight=0.0,
+           notes=("measured against plain overloads",)),
+    Unlock("elder_overloads", "Buy the elder overload recipe",
+           "Elder overload: +17% + 5, a supreme overload with primal extract and fellstalk; the recipe is 1,200,000 "
+           "coins at the Recipe Shop in Prifddinas",
+           levels={"Herblore": 106}, recipe="Elder overload potion", potion="Elder overload potion",
+           affects=COMBAT_SKILLS, after="supreme_overloads", weight=0.0,
+           notes=("measured against supreme overloads",)),
     Unlock("antipoison_totem", "Buy the anti-poison totem",
            "Anti-poison totem: worn in the pocket slot, no monster's poison takes hold (Vorkath's and toxic pools "
            "excepted): no antipoison doses to carry or make",
@@ -181,6 +202,13 @@ def has(player: PlayerState, u: Unlock) -> bool | None:
         return True
     if u.key == "spectral_lens" and profile_boost(player, "spectral_lens"):
         return True
+    if u.recipe:  # a recipe is had when the export's test for it says so, and usable at its level
+        from . import recipe_unlocks
+
+        state = recipe_unlocks.known(player)
+        if state is None:
+            return None
+        return bool(state.get(u.recipe)) and all(player.level(s) >= lvl for s, lvl in u.levels.items())
     if u.buy or u.make:  # bought and made things are only had when seen (the bank, the tool belt, a var)
         return False
     if u.achievement:
@@ -234,7 +262,17 @@ def with_levels(player: PlayerState, u: Unlock) -> PlayerState | None:
     from .recommend.joint import _copy_player
 
     p = _copy_player(player)
-    return p if _raise_levels(p, u) else None
+    raised = _raise_levels(p, u)
+    # A better potion is measured against the one before it, which the player can make by then.
+    if u.potion and (before := BY_KEY.get(u.after or "")) is not None and before.potion:
+        _drink(p, before.potion)
+        raised = True
+    return p if raised else None
+
+
+def _drink(p: PlayerState, potion: str) -> None:
+    """List a combat potion as in use (mechanics/combat.combat_potion: `combat_potions` under the boosts)."""
+    p.boosts = {**(p.boosts or {}), "combat_potions": [*((p.boosts or {}).get("combat_potions") or ()), potion]}
 
 
 def grant(player: PlayerState, u: Unlock) -> PlayerState:
@@ -251,6 +289,12 @@ def grant(player: PlayerState, u: Unlock) -> PlayerState:
     if u.achievement and (a := p.achievements.get(u.achievement)) is not None:
         p.achievements = {**p.achievements, u.achievement: dataclasses.replace(a, completed=True)}
     _raise_levels(p, u)
+    if u.recipe:
+        from . import recipe_unlocks
+
+        recipe_unlocks.grant(p, [u.recipe])
+    if u.potion:
+        _drink(p, u.potion)
     if u.belt_vars:
         p.vars = {**p.vars, u.belt_vars[0]: 1}
     elif u.items:

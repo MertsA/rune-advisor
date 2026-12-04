@@ -14,8 +14,9 @@ Value, in hours:
 from __future__ import annotations
 
 import dataclasses
+import math
 
-from ... import currencies, unlocks
+from ... import currencies, recipe_unlocks, unlocks
 from .. import gathering
 from ..base import Candidate, Context
 from ..plans import Plan, achievement_plan, goal_levels, quest_bundle, quests_plan, skill_plan
@@ -98,6 +99,14 @@ def unlock_plan(ctx: Context, u: unlocks.Unlock) -> Plan:
         plan.add(achievement_plan(ctx, u.achievement))
     if u.buy:
         plan.add(purchase_plan(ctx, u))
+    if u.recipe:  # the Recipe Shop's coins, and a page recipe's unreadable pages
+        coins, items = recipe_unlocks.cost(ctx.player, u.recipe)
+        if coins:
+            plan.add(purchase_plan(ctx, dataclasses.replace(u, buy=(coins, unlocks.COINS))))
+        if items:
+            g = ctx.gatherer.plan({item: math.ceil(n) for item, n in items.items()})
+            plan.add(Plan(hours=g.hours, steps=list(g.steps), needs=[f"~{n:g} {item} (~{g.hours:.1f}h)" for item, n in items.items()],
+                          uncertain=bool(g.short), unknowns=[f"no source for {i}" for i in g.short]))
     if u.make:
         g = ctx.gatherer.plan({item: 1 for item in u.make})
         plan.add(Plan(hours=g.hours, steps=list(g.steps), calendar_hours=g.calendar_hours, needs=[f"{item} (~{g.hours:.1f}h)" for item in u.make],

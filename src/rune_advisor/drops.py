@@ -389,7 +389,8 @@ def hunter_creature(source: str) -> dict | None:
 
 # Scenery that is searched once a day, not gathered: the wiki's infobox calls it scenery like a tree. The aquarium's
 # mermaid's purse (20 teak or mahogany planks a day) was 21,665 mahogany planks at "60 an hour".
-DAILY_SCENERY = {"Mermaid's purse"}
+# The Motherlode Maw in Prifddinas is reached into once a day too (it was the "60 an hour" source of unreadable pages).
+DAILY_SCENERY = {"Mermaid's purse", "Motherlode Maw"}
 
 
 def source_kind(source: str) -> str:
