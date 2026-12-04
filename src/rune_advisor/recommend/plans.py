@@ -59,11 +59,28 @@ def guess_hours(ctx: Context, name: str) -> tuple[float, str]:
     """(hours, why) for an unmodelled requirement of achievement `name`: its category's prior, else the flat guess."""
     a = ctx.player.achievements.get(name)
     priors = category_priors(ctx) if a and a.category else {}
+    tier = area_task_tier(a.category) if a and a.category else None
     for cat in ((a.category, a.category.split(" / ")[0], ALL_CATEGORIES) if priors else ()):
+        if tier and cat != a.category:
+            break  # an area task with no prior of its own set: its tier says more than all achievements pooled
         if prior := priors.get(cat):
             hours, n = prior
             return hours, f"typical for {cat}: median of {n} modelled"
+    if tier:
+        return AREA_TASK_HOURS[tier], f"ASSUMED for a {tier.lower()} area task"
     return DEFAULT_TEST_HOURS, "flat guess"
+
+
+# An area task the planner can't model, by its set's tier (the wiki's category, "Area Tasks / Beginner Lumbridge").
+# ASSUMED: a beginner task is a conversation or a walk across town ("Talk to the Lumbridge Sage" was guessed at an
+# hour, the median of all achievements, on a blank account: 25 h for the Lumbridge beginner set).
+AREA_TASK_HOURS = {"Beginner": 2 / 60, "Easy": 5 / 60, "Medium": 0.25, "Hard": 0.5, "Elite": 1.0, "Master": 2.0}
+
+
+def area_task_tier(category: str) -> str | None:
+    main, _, sub = category.partition(" / ")
+    word = sub.split(" ")[0] if sub else ""
+    return word if main == "Area Tasks" and word in AREA_TASK_HOURS else None
 
 
 

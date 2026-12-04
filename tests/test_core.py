@@ -5251,3 +5251,12 @@ def test_a_quest_place_is_no_drop_source_before_its_quest():
     p.quests = {"The Elder Kiln": Quest("The Elder Kiln", QuestStatus.COMPLETED, 2)}
     assert drops.source_quests(p, "TokHaar-Mej (Fight Cauldron)") == []
     assert drops.spawned_from("Cyclossus")[0] == "Cyclops"
+
+
+def test_an_unmodelled_area_task_is_guessed_by_its_tier():
+    from rune_advisor.recommend import plans
+
+    assert plans.area_task_tier("Area Tasks / Beginner Lumbridge") == "Beginner"
+    assert plans.area_task_tier("Area Tasks / Elite Ardougne") == "Elite"
+    assert plans.area_task_tier("Area Tasks") is None and plans.area_task_tier("Lore / Quests") is None
+    assert plans.AREA_TASK_HOURS["Beginner"] < plans.AREA_TASK_HOURS["Hard"] < plans.DEFAULT_TEST_HOURS + 0.01
