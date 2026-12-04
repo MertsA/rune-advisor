@@ -801,7 +801,14 @@ class Gatherer:
         IRONMAN_UNLOCK_FACTOR for an ironman, whose training also gathers. For ranking sources; a plan that uses
         the source costs the levels properly (_cost_unlock)."""
         p = self.ctx.player
-        hours = sum(self.ctx.cost.hours_to_level(s, p.xp(s), lvl) for s, lvl in src.unlock.items() if p.level(s) < lvl)
+        known = self.__dict__.setdefault("_level_estimates", {})
+        hours = 0.0
+        for s, lvl in src.unlock.items():
+            if p.level(s) < lvl:
+                key = (s, lvl, p.xp(s), id(self.ctx.cost))
+                if key not in known:
+                    known[key] = self.ctx.cost.hours_to_level(s, p.xp(s), lvl)
+                hours += known[key]
         return hours * (IRONMAN_UNLOCK_FACTOR if p.ironman else 1.0)
 
     def _pick(self, options: list[Source], units: float, real: bool = False) -> Source | None:

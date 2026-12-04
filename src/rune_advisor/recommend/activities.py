@@ -50,6 +50,15 @@ class Activities:
         self._guide: dict[str, Rate] | None = None
         self._names: dict[str, list[str]] | None = None
         self._by_source: dict[str, list[tuple[str, int]]] | None = None
+        self._known: tuple[tuple, dict, dict] | None = None  # (player state, rates by source, hours by item)
+
+    def _memo(self) -> tuple[dict, dict]:
+        """Rates and item hours worked out for the player as they stand: dropped when xp or holdings change."""
+        p = self.ctx.player
+        state = (id(p), sum(s.xp for s in p.skills.values()), p.holdings_state, self.ctx.combat_style)
+        if self._known is None or self._known[0] != state:
+            self._known = (state, {}, {})
+        return self._known[1], self._known[2]
 
     def _guide_rates(self) -> dict[str, Rate]:
         if self._guide is None:
@@ -68,6 +77,12 @@ class Activities:
     def rate(self, source: str) -> Rate | None:
         if r := self._guide_rates().get(source):
             return r
+        rates, _ = self._memo()
+        if source not in rates:
+            rates[source] = self._estimated(source)
+        return rates[source]
+
+    def _estimated(self, source: str) -> Rate | None:
         if est := estimated_kills_per_hour(self.ctx.player, source, self.ctx.combat_style, levels=False):
             return Rate(source, est[0], "estimated kill rate", {est[1]: est[2]},
                         needs=level_needs(self.ctx.player, source))
@@ -75,6 +90,12 @@ class Activities:
 
     def item_hours(self, item: str) -> tuple[float, Rate] | None:
         """Expected hours to get one `item` as a drop, at the best source the player can do."""
+        _, hours = self._memo()
+        if item not in hours:
+            hours[item] = self._item_hours(item)
+        return hours[item]
+
+    def _item_hours(self, item: str) -> tuple[float, Rate] | None:
         best = None
         for src, chance, qty in sources_of(item):
             if not isinstance(chance, (int, float)) or not chance or not (r := self.rate(src)):

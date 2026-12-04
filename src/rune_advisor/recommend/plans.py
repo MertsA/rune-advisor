@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from functools import cache
 from .. import datapkg
 
@@ -295,6 +295,41 @@ def quest_bundle(ctx: Context, title: str) -> list[str]:
     return order
 
 
+def level_plan_once(ctx: Context, skill: str, level: int):
+    """ctx.level_plan(skill, level), worked out once while nothing it depends on changes: the player's xp and
+    holdings, the resource pool, the cost model, what other goals want. Costing every open achievement asks for the
+    same levels thousands of times (a new account's category priors took twenty minutes, most of it here). Not
+    remembered inside a joint plan, whose kingdom and base camp bookings move with every plan kept. Read only:
+    the plan is shared between callers."""
+    if (state := planning_state(ctx)) is None:
+        return ctx.level_plan(skill, level)
+    known = ctx.__dict__.setdefault("_level_plans", {})
+    key = (skill, level, state)
+    if key not in known:
+        known[key] = ctx.level_plan(skill, level)
+    return known[key]
+
+
+def planning_state(ctx: Context) -> tuple | None:
+    """Everything a costing depends on besides what is asked for: while it is the same, the same question has the
+    same answer. None inside a joint plan, whose kingdom and base camp bookings move with every plan kept."""
+    if ctx.kingdom is not None or ctx.base_camp is not None:
+        return None
+    p = ctx.player
+    mates = tuple((name, id(held), len(held), sum(held.values())) for name, held in (p.group or {}).items())
+    return (id(p), sum(s.xp for s in p.skills.values()), p.holdings_state, mates, id(ctx.resources), id(ctx.cost),
+            ctx.urns, ctx.side_options, ctx.play_elapsed, tuple(sorted(ctx.wanted.items())),
+            frozenset(getattr(p, "assumed_traits", ()) or ()), gathering.COINS_PER_HOUR, gathering.PLAY_HOURS_PER_DAY)
+
+
+def _fresh(plan: "Plan | None") -> "Plan | None":
+    """A remembered plan handed out again: its own lists, since callers add to what they get."""
+    if plan is None:
+        return None
+    return replace(plan, **{f.name: type(v)(v) for f in fields(plan)
+                            if isinstance(v := getattr(plan, f.name), (list, dict, set))})
+
+
 def skill_plan(ctx: Context, skill: str, level: int) -> Plan:
     p = ctx.player
     if p.level(skill) >= level:
@@ -303,7 +338,7 @@ def skill_plan(ctx: Context, skill: str, level: int) -> Plan:
         # Beyond the free-to-play cap: only reachable with membership.
         return Plan(uncertain=True, needs_membership=True, steps=[f"{level} {skill} needs membership"],
                     needs=[f"{level} {skill}"], unknowns=[f"{level} {skill} needs membership"])
-    lp = ctx.level_plan(skill, level)
+    lp = level_plan_once(ctx, skill, level)
     short = lp.materials_short or lp.materials_unmodelled
     return Plan(hours=lp.hours, steps=[f"get {level} {skill} (have {p.level(skill)}, ~{lp.hours:.1f}h)", *lp.steps],
                 materials_short=dict(lp.materials_short), skills={skill}, skill_hours=lp.hours,
@@ -464,7 +499,18 @@ def item_plan(ctx: Context, item: str, qty: int = 1, gather: bool = True) -> Pla
     """Hours to get `qty` of an item the player lacks, or None when no source is known. An ironman makes,
     shop-buys or loots it through the gatherer (recommend/gathering.py) unless its only source is a drop;
     otherwise it's expected kills at the best drop source the player can do. `gather=False` skips the
-    gatherer (tallies of many items are costed per drop only)."""
+    gatherer (tallies of many items are costed per drop only). Worked out once per item while the planning state
+    stands (quests and achievements name the same items over and over: 232,000 calls on a new account)."""
+    if (state := planning_state(ctx)) is None:
+        return _item_plan(ctx, item, qty, gather)
+    known = ctx.__dict__.setdefault("_item_plans", {})
+    key = (item, qty, gather, state)
+    if key not in known:
+        known[key] = _item_plan(ctx, item, qty, gather)
+    return _fresh(known[key])
+
+
+def _item_plan(ctx: Context, item: str, qty: int, gather: bool) -> Plan | None:
     desc = item if qty == 1 else f"{qty:,} {item}"
     if gather and ctx.player.ironman and (src := ctx.gatherer.source(item)) and src.kind != "drop":
         g = ctx.gatherer.plan({item: qty})

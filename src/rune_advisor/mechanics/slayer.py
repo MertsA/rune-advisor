@@ -419,9 +419,19 @@ class Model:
         self._strategies = out
         return out
 
+    def reachable(self) -> set[str]:
+        """The wants some streak open to the player gets to. A drop whose assignment no usable master gives (the
+        hexcrest before Sumona) is out of reach whatever is chosen, so it decides nothing."""
+        return {what for s in self.strategies() for what, hours in s.needs.items() if hours != float("inf")}
+
     def choice(self) -> "Strategy | None":
-        """The streak that gets through everything wanted soonest (most xp an hour when nothing is)."""
-        return min(self.strategies(), key=lambda s: (s.hours, -s.xp_per_hour), default=None)
+        """The streak that gets through everything wanted (and within reach) soonest, most xp an hour when nothing
+        is."""
+        within = self.reachable()
+
+        def hours(s: Strategy) -> float:
+            return max((h for what, h in s.needs.items() if what in within), default=0.0)
+        return min(self.strategies(), key=lambda s: (hours(s), -s.xp_per_hour), default=None)
 
     def current(self) -> tuple[str, int, float | None] | None:
         """(assignment, kills left, hours to finish it) for the task in hand: the only Slayer xp there is until it
