@@ -242,7 +242,9 @@ def spawned_from(source: str) -> tuple[str, float] | None:
     return (below[0], below[1] * step[1]) if below else step
 
 
-NO_FARMING = ("quest", "removed", "limited", "familiar")
+# "dungeoneering": a Daemonheim floor's monsters. What they drop stays on the floor (the user, 2026-11-21), and
+# much of it shares a name with a surface item under another item id (Promethium ore, Longbow, Magic staff).
+NO_FARMING = ("quest", "removed", "limited", "familiar", "dungeoneering")
 
 
 @cache
@@ -256,8 +258,8 @@ def _no_farming() -> frozenset[str]:
 
 
 def cannot_farm(source: str) -> bool:
-    """A monster the wiki's infobox places only in a quest, a past event or removed content, or a familiar (every
-    version of its page): its drops are not something to go and get (Caitlin's staff, a Snow Fremennik's snowball)."""
+    """A monster the wiki's infobox places only in a quest, a past event, removed content or a Daemonheim floor, or a
+    familiar (every version of its page): its drops are not something to go and get (Caitlin's staff, a Snow Fremennik's snowball)."""
     return source in _no_farming()
 
 
