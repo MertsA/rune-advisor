@@ -329,3 +329,6 @@ def test_a_slayer_helmet_counts_on_assignment_from_the_stand_or_the_head():
     worn = combat.slayer_helmet(q, "melee")
     assert worn is not None and worn.head is not None and worn.damage == pytest.approx(1.075)
     assert len(combat.buffs(p, "melee", on_task=True)) == 2 * len(combat.buffs(p, "melee"))
+    assert combat.slayer_helmet(p, "necromancy") is None  # no spectral lens on it
+    p.vars[combat.LENS_VAR] = 1
+    assert combat.slayer_helmet(p, "necromancy").damage == pytest.approx(1.08)

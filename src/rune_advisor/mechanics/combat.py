@@ -349,14 +349,26 @@ def weapon_poison(player: PlayerState, monster: dict | None = None) -> Buff | No
     return None
 
 
-# Slayer helmets against the current assignment (each tier's wiki page): (name starts with, damage, accuracy), the
-# best first. The plain helmet and its parts work for one style; the full helmet and better for melee, ranged and
-# magic on the wiki's wording, and ASSUMED for Necromancy too. A helmet on the base camp's stand works unworn.
+# Slayer helmets against the current assignment (each tier's wiki page): (name starts with, damage, accuracy,
+# style), the best first. The plain helmet and its parts work for one style; the full helmet and better for melee,
+# ranged and magic, and for Necromancy once an ensouled spectral lens (Profane Scabarites' drop, ensouled by a
+# ritual) has been used on it: a permanent, per-player upgrade to every full helmet (the user's pointer,
+# 2026-12-03). A helmet on the base camp's stand works unworn.
 SLAYER_HELMETS = (("Corrupted slayer helmet", 0.095, 0.145, None), ("Mighty slayer helmet", 0.09, 0.14, None),
                   ("Strong slayer helmet", 0.085, 0.135, None), ("Reinforced slayer helmet", 0.08, 0.13, None),
                   ("Full slayer helmet", 0.075, 0.125, None), ("Slayer helmet", 0.075, 0.125, "melee"),
                   ("Black mask", 0.075, 0.125, "melee"), ("Hexcrest", 0.075, 0.125, "magic"),
-                  ("Focus sight", 0.075, 0.125, "ranged"))
+                  ("Focus sight", 0.075, 0.125, "ranged"), ("Ensouled spectral lens", 0.075, 0.125, "necromancy"),
+                  ("Spectral lens", 0.075, 0.125, "necromancy"))
+LENS_VAR = "SLAYER_HELMET_NECROMANCY_ATTACHMENT_UNLOCKED"  # not exported yet: `spectral_lens = true` under boosts
+
+
+def lens_attached(player: PlayerState) -> bool:
+    from . import profile
+
+    return bool(player.vars.get(LENS_VAR) or profile.boosts(player).get("spectral_lens"))
+
+
 HELMET_STAND = "SLAYER_HELMET_STAND"
 
 
@@ -367,7 +379,7 @@ def slayer_helmet(player: PlayerState, style: str) -> Buff | None:
 
     stand = player.inventories.get(HELMET_STAND) or {}
     for prefix, damage, accuracy, only in SLAYER_HELMETS:
-        if only not in (None, style):
+        if only not in (None, style) or (only is None and style == "necromancy" and not lens_attached(player)):
             continue
         for held, where in ((stand, "on the stand"), (player.holdings, "worn")):
             name = next((n for n, c in held.items() if c and n.startswith(prefix)), None)
