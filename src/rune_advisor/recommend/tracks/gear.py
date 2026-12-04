@@ -34,7 +34,7 @@ from itertools import combinations
 
 from ... import sim
 from ...drops import ASSUMED_RATES, EXCLUDED_SOURCES, TASK_ONLY_DROPS, WAVE_FINALES, cannot_farm, source_quests, spawned_from, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, BOSS_OVERHEAD_SECONDS
-from ...gear import STYLES, _item, best_loadout, damage_score, equipment, owned_equipment
+from ...gear import STYLES, _item, best_loadout, damage_score, equipment, owned_equipment, typical_damage
 from .. import gathering
 from ..base import HIGH_ALCH_SECONDS, Candidate, Context, drop_coins_per_kill
 from ..supplies import supply_hours
@@ -197,11 +197,25 @@ def upgrade_hours_saved(ctx: Context, style: str, gain: float, names: tuple[str,
     worn_at = max((lvl for n in names if _item(n) for s, lvl in _item(n).reqs.items()
                    if ("Hitpoints" if s == "Constitution" else s) in STYLE_SKILLS.get(style, ())), default=0)
     planned = 0.0
+    later = False
     for s in skills:
         planned += ctx.level_plan(s, 99).hours
         if min(worn_at, 99) > p.level(s):
             planned -= ctx.level_plan(s, min(worn_at, 99)).hours
-    return max(0.0, planned) * gain / (1 + gain)
+            later = True
+    if later:
+        # Worn levels from now, when today's loadout is long replaced: ASSUMED to beat a typical weapon
+        # LATER_GEAR_GAP tiers below it, not the iron sword in the bank (drygores were +2,000% for a level 10
+        # account, which paid for most of the Kalphite King's log).
+        tier = min(worn_at, 99)
+        new, old = typical_damage(style, tier), typical_damage(style, max(1, tier - LATER_GEAR_GAP))
+        if new <= 1.0:  # a style with no two-handed weapons to take a median of (Necromancy): by tier
+            new, old = float(tier), float(max(1, tier - LATER_GEAR_GAP))
+        gain = min(gain, new / old - 1)
+    return max(0.0, planned) * max(0.0, gain) / (1 + max(0.0, gain))
+
+
+LATER_GEAR_GAP = 10  # tiers: what gear worn later is ASSUMED to replace
 
 
 MAX_CHAIN = 12  # recipe steps followed through intermediate gear (Deathdealer tier 90 back to tier 10)
@@ -265,7 +279,7 @@ def _expand(ctx: Context, item: str, n: float, drops: dict, other: dict, levels:
     levels[r["skill"]] = max(levels.get(r["skill"], 0), r["level"])
     for m, q in r["materials"]:
         need = q * n / (r["output_qty"] or 1)
-        if _drop_source(ctx, m, cache):
+        if _drop_source(ctx, m, cache) and not _made(ctx, m):
             take = min(need, held.get(m, 0))
             held[m] = held.get(m, 0) - take
             if need - take > 0:
@@ -276,6 +290,14 @@ def _expand(ctx: Context, item: str, n: float, drops: dict, other: dict, levels:
         else:
             other[m] = other.get(m, 0) + need
     return True
+
+
+def _made(ctx: Context, item: str) -> bool:
+    """Whether the gatherer makes, buys or picks the item without a kill: then it is no dropped input, whatever
+    also drops it (a bowstring was "~0 kills of Bulbous crawler", not flax spun)."""
+    src = ctx.gatherer.source(item)
+    # A simulated spot (a tree, a rock, a fishing spot) is a "drop" to the gatherer too.
+    return src is not None and src.complete and (src.kind != "drop" or "(simulated" in src.how)
 
 
 def _drop_source(ctx: Context, item: str, cache: dict) -> tuple[str, float, tuple] | None:
@@ -667,7 +689,7 @@ class _Gear:
                 saved = upgrade_hours_saved(ctx, target, gain, names) if target in STYLES else 0.0
                 # The rest of the loot: coins and alchables, as time at the money-making rate less the casting.
                 gp, casts = drop_coins_per_kill(src, set(names))
-                coin_hours = max(0.0, kills * (gp / gathering.COINS_PER_HOUR - casts * HIGH_ALCH_SECONDS / 3600))
+                coin_hours = max(0.0, kills * (gp / gathering.LOOT_COINS_PER_HOUR - casts * HIGH_ALCH_SECONDS / 3600))
                 hours = max(MIN_REWARD_SHARE * gross, gross - saved - coin_hours)
                 pieces = ", ".join(sorted(names))
                 out.append(Candidate(

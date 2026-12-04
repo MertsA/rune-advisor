@@ -214,7 +214,9 @@ EXCLUDED_SOURCES = re.compile(r"Treasure Hunter|promotion|Christmas|Santa|Grotto
                               # a one-off task set reward and a Farming request's reward, not a hand-out
                               r"^TzHaar-Hur-Zuh$|"
                               # the Christmas events' boss and its Land of Snow fighters (a snowball was "gear")
-                              r"^Snowverload$|^Snow (mage|warrior|ranger)$", re.I)
+                              r"^Snowverload$|^Snow (mage|warrior|ranger)$|"
+                              # the chest three key fragments open (clue rewards): no once-a-day hand-out
+                              r"^Triskelion Treasures$", re.I)
 
 
 # Monsters that only appear in place of another: (the monster killed to make it appear, the chance a kill), from
@@ -410,6 +412,45 @@ def level_needs(player: PlayerState, source: str) -> dict[str, int]:
             sk = SKILL_ALIASES.get(sk, sk)
             if player.level(sk) < lvl:
                 need[sk] = max(need.get(sk, 0), int(lvl))
+    return need
+
+
+NOT_A_FIGHT = {"Boss Pets", "PvM Hub: War's Retreat"}  # Combat achievement subcategories that name no fight
+
+
+@cache
+def boss_named(short: str) -> str | None:
+    """The boss or monster a short name means ("Seiryu" -> "Seiryu, the Azure Serpent", "Giant Mole" -> "Giant
+    mole"): the same name whatever its case, else the one name that starts with it; bosses before other monsters."""
+    from .mechanics import combat
+
+    want = short.lower()
+    for pool in (bosses(), tables()["monsters"], tables()["sources"]):
+        names = sorted(pool)
+        if exact := [n for n in names if n.lower() == want]:
+            return exact[0]
+        starts = [n for n in names if n.lower().startswith((want + ",", want + " ")) and combat.monster(n)]
+        if starts:
+            return min(starts, key=len)
+    return None
+
+
+def fight_needs(player: PlayerState, short: str) -> dict[str, int]:
+    """The levels a Combat achievement's subcategory wants ("Combat / Seiryu": its boss's, as level_needs): a
+    boss the tables don't know or give no levels for, and every dungeon and raid, is ASSUMED to want
+    ASSUMED_BOSS_LEVEL in the player's best combat skill. Before 2026-12-04 a level 10 account's cheapest
+    RuneScore was Seiryu's speed kills."""
+    from .mechanics import combat
+
+    if short in NOT_A_FIGHT:
+        return {}
+    name = boss_named(short)
+    need = level_needs(player, name) if name else {}
+    stats = (combat.monster(name) or {}) if name else {}
+    if not (stats.get("attack_level") or stats.get("defence_level")):
+        best = max(COMBAT_STYLE_SKILLS, key=player.level)
+        if player.level(best) < ASSUMED_BOSS_LEVEL:
+            need[best] = max(need.get(best, 0), ASSUMED_BOSS_LEVEL)
     return need
 
 

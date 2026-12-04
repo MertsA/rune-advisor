@@ -110,10 +110,19 @@ class Discoveries:
         return sum(r["xp"] for r in self.ready)
 
 
+ENTRY_SKILLS = ("Crafting", "Divination", "Smithing")
+ENTRY_LEVEL = 80  # the elite skill opens with all three at 80 (the tutorial at the Invention Guild)
+
+
+def unlocked(player: PlayerState) -> bool:
+    """Whether Invention can be trained: any Invention xp, or the three entry skills at 80."""
+    return player.xp("Invention") > 0 or all(player.level(s) >= ENTRY_LEVEL for s in ENTRY_SKILLS)
+
+
 def discoveries(player: PlayerState) -> Discoveries | None:
     """What the player could discover now, boosted by the best potion in the bank; None without blueprint state."""
     state = discovered(player)
-    if state is None:
+    if state is None or not unlocked(player):
         return None
     potion, boost = potion_boost(player)
     level = player.level("Invention") + boost

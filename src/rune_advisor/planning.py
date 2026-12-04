@@ -22,7 +22,7 @@ def apply_rates(settings) -> None:
     if settings.coins_per_hour or settings.play_hours_per_day:
         from .recommend import gathering
         if settings.coins_per_hour:
-            gathering.COINS_PER_HOUR = float(settings.coins_per_hour)
+            gathering.COINS_PER_HOUR = gathering.LOOT_COINS_PER_HOUR = float(settings.coins_per_hour)
         if settings.play_hours_per_day:
             gathering.PLAY_HOURS_PER_DAY = float(settings.play_hours_per_day)
 
@@ -57,6 +57,7 @@ def context_for(player, settings, client: CachedClient, members: bool | None = N
     if not settings.coins_per_hour:  # no rate of the user's: one that fits the account
         from .recommend import gathering
         gathering.COINS_PER_HOUR = gathering.default_coins_per_hour(player)
+        gathering.LOOT_COINS_PER_HOUR = gathering.DEFAULT_COINS_PER_HOUR
     if settings.in_group(player_name):
         load_group(player, settings)
         mates = ", ".join(m for m in settings.group if m.lower() != player_name.lower())

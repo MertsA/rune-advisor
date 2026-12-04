@@ -18,7 +18,7 @@ from ..sources.plugin_db import SKILLTYPE_TO_NAME
 from ..cost import WIKI_SKILL_NAMES
 from ..xp import SKILL_ALIASES, lamp_xp, level_cap, xp_at
 from .base import Context
-from .. import blessings, requirements, respect
+from .. import blessings, invention, requirements, respect
 from ..reputation import BEST_REP_PER_HOUR, FACTION_ACHIEVEMENTS
 from . import gathering
 
@@ -340,11 +340,16 @@ def skill_plan(ctx: Context, skill: str, level: int) -> Plan:
                     needs=[f"{level} {skill}"], unknowns=[f"{level} {skill} needs membership"])
     lp = level_plan_once(ctx, skill, level)
     short = lp.materials_short or lp.materials_unmodelled
-    return Plan(hours=lp.hours, steps=[f"get {level} {skill} (have {p.level(skill)}, ~{lp.hours:.1f}h)", *lp.steps],
+    plan = Plan(hours=lp.hours, steps=[f"get {level} {skill} (have {p.level(skill)}, ~{lp.hours:.1f}h)", *lp.steps],
                 materials_short=dict(lp.materials_short), skills={skill}, skill_hours=lp.hours,
                 calendar_hours=lp.calendar_hours,
                 needs=[f"{level} {skill} (have {p.level(skill)}, ~{lp.hours:.1f}h)"],
                 unknowns=[f"{skill}: supplies not fully costed"] if short else [])
+    if skill == "Invention" and not invention.unlocked(p):
+        # The elite skill opens with Crafting, Divination and Smithing at 80.
+        for entry in invention.ENTRY_SKILLS:
+            plan.add(skill_plan(ctx, entry, invention.ENTRY_LEVEL))
+    return plan
 
 
 ENEMY_LEVEL_PER_SKILL = 1.4  # a player with every combat skill at N has a combat level of about 1.4 N
@@ -458,32 +463,37 @@ def total_level_plan(ctx: Context, skills: list[str], total: int) -> Plan:
     return plan
 
 
-def requirement_tree_plan(ctx: Context, node: dict, seen: set[str]) -> Plan:
-    """Cost a wiki requirement tree: AND sums its parts, OR takes the cheapest branch."""
+def requirement_tree_plan(ctx: Context, node: dict, seen: set[str], paid: "Paid | None" = None) -> Plan:
+    """Cost a wiki requirement tree: AND sums its parts, OR takes the cheapest branch (each branch costed on its
+    own; only the one taken counts as paid for what follows)."""
+    paid = paid if paid is not None else Paid()
     kind = node.get("type")
-    if kind in ("and", "or"):
-        parts = [requirement_tree_plan(ctx, unit, seen) for unit in node.get("units", [])]
+    if kind == "or":
+        parts = [(requirement_tree_plan(ctx, unit, seen, scope), scope)
+                 for unit in node.get("units", []) for scope in [paid.copy()]]
         if not parts:
             return Plan()
-        if kind == "or":
-            return min(parts, key=lambda p: p.hours)
+        best, scope = min(parts, key=lambda p: p[0].hours)
+        paid.merge(scope)
+        return best
+    if kind == "and":
         plan = Plan()
-        for part in parts:
-            plan.add(part)
+        for unit in node.get("units", []):
+            plan.add(requirement_tree_plan(ctx, unit, seen, paid))
         return plan
     if kind == "skill":
         skill = WIKI_SKILL_NAMES.get(node["name"], node["name"])
-        return skill_plan(ctx, skill, int(node["level"]))
+        return paid.level(ctx, skill, int(node["level"]))
     if kind == "quest":
         title = node["name"]
         known = ctx.player.quests.get(title)
         if known is None or known.done:
             return Plan()
-        plan = quest_plan(ctx, title)
+        plan = paid.quest(ctx, title)
         plan.uncertain |= bool(node.get("partial"))  # only part of the quest is needed
         return plan
     if kind == "achievement":
-        return achievement_plan(ctx, node["name"], seen)
+        return achievement_plan(ctx, node["name"], seen, paid)
     # "intangible": an activity or unlock the wiki describes in prose.
     content = node.get("content", "unmodelled requirement")
     return Plan(hours=DEFAULT_TEST_HOURS, guessed_hours=DEFAULT_TEST_HOURS, uncertain=True, steps=[content], needs=[content],
@@ -660,13 +670,51 @@ def blessings_plan(ctx: Context) -> Plan:
     return Plan(hours=hours, uncertain=bool(unknowns), skills={"Summoning"}, needs=[need], unknowns=unknowns, steps=steps)
 
 
-def achievement_plan(ctx: Context, name: str, _seen: set[str] | None = None) -> Plan:
+@dataclass
+class Paid:
+    """What an achievement's plan has already counted, so its parts don't count it again: a set of four boss feats
+    each wanting the same two quests and the same combat level paid for them four times."""
+    quests: set[str] = field(default_factory=set)
+    levels: dict[str, int] = field(default_factory=dict)
+
+    def copy(self) -> "Paid":
+        return Paid(set(self.quests), dict(self.levels))
+
+    def merge(self, other: "Paid") -> None:
+        self.quests |= other.quests
+        for skill, level in other.levels.items():
+            self.levels[skill] = max(self.levels.get(skill, 0), level)
+
+    def level(self, ctx: Context, skill: str, level: int) -> Plan:
+        """skill_plan less what a lower level already counted cost."""
+        had = self.levels.get(skill, 0)
+        if had >= level:
+            return Plan()
+        plan = skill_plan(ctx, skill, level)
+        if had > ctx.player.level(skill):
+            before = skill_plan(ctx, skill, had)
+            plan.hours = max(0.0, plan.hours - before.hours)
+            plan.skill_hours = max(0.0, plan.skill_hours - before.skill_hours)
+            plan.needs = [f"{level} {skill} ({had} counted above, ~{plan.hours:.1f}h more)"]
+        self.levels[skill] = level
+        return plan
+
+    def quest(self, ctx: Context, title: str) -> Plan:
+        """quest_plan less the quests of its chain already counted."""
+        bundle = [t for t in quest_bundle(ctx, title) if t not in self.quests]
+        self.quests.update(bundle)
+        return quests_plan(ctx, bundle) if bundle else Plan()
+
+
+def achievement_plan(ctx: Context, name: str, _seen: set[str] | None = None, _paid: Paid | None = None) -> Plan:
     """Cost of completing an achievement from its exported requirement tests.
 
     Tests in the same group are all needed; the achievement needs `required_groups` of its
-    groups, so we take the cheapest ones.
+    groups, so we take the cheapest ones. Quests and levels are counted once across its parts (Paid); where only
+    some tests or groups are needed, each is costed on its own and only the ones kept count as paid.
     """
     seen = _seen or set()
+    paid = _paid if _paid is not None else Paid()
     a = ctx.player.achievements.get(name)
     if a is None or a.completed:
         return Plan()
@@ -678,42 +726,66 @@ def achievement_plan(ctx: Context, name: str, _seen: set[str] | None = None) -> 
 
     # Tests by group: the plans of the ones still open, and how many already pass. A group may need
     # only some of its tests (a.group_needs: "any 3 of these 10"), so the cheapest open ones fill the gap.
-    open_tests: dict[int, list[Plan]] = {}
-    passed: dict[int, int] = {}
+    by_group: dict[int, list[dict]] = {}
     for t in a.requirements:
-        g = t.get("group", 0)
-        open_tests.setdefault(g, [])
-        if t.get("complete"):
-            passed[g] = passed.get(g, 0) + 1
-            continue
+        by_group.setdefault(t.get("group", 0), []).append(t)
+    some_groups = bool(a.required_groups) and a.required_groups < len(by_group)
+
+    def test_plan(t: dict, scope: Paid) -> Plan:
         kind = t.get("kind")
         if kind == "skill":
             names = [SKILLTYPE_TO_NAME.get(s, s) for s in t.get("skills", [])]
-            open_tests[g].append(total_level_plan(ctx, names, t.get("totalLevels", 0)))
-        elif kind == "quest" and t.get("quest"):
-            open_tests[g].append(quest_plan(ctx, t["quest"]))
-        elif kind == "achievement" and t.get("achievement"):
-            open_tests[g].append(nested(t["achievement"], achievement_plan(ctx, t["achievement"], seen)))
-        else:
-            open_tests[g].append(tally_plan(ctx, name, t))
-    groups: dict[int, Plan] = {}
-    for g, plans in open_tests.items():
+            if len(names) == 1:
+                return scope.level(ctx, names[0], t.get("totalLevels", 0))
+            return total_level_plan(ctx, names, t.get("totalLevels", 0))
+        if kind == "quest" and t.get("quest"):
+            return scope.quest(ctx, t["quest"])
+        if kind == "achievement" and t.get("achievement"):
+            return nested(t["achievement"], achievement_plan(ctx, t["achievement"], seen, scope))
+        return tally_plan(ctx, name, t)
+
+    groups: dict[int, tuple[Plan, Paid]] = {}
+    for g, tests in by_group.items():
+        open_tests = [t for t in tests if not t.get("complete")]
         need = a.group_needs.get(g)
-        if need is not None and need - passed.get(g, 0) < len(plans):
-            plans = sorted(plans, key=lambda pl: pl.hours)[: max(0, need - passed.get(g, 0))]
-        groups[g] = Plan()
-        for pl in plans:
-            groups[g].add(pl)
+        left = None if need is None else max(0, need - (len(tests) - len(open_tests)))
+        some_tests = left is not None and left < len(open_tests)
+        base = paid.copy() if some_groups else paid
+        costed = []
+        for t in open_tests:
+            scope = base.copy() if some_tests else base
+            costed.append((test_plan(t, scope), scope))
+        if some_tests:
+            costed = sorted(costed, key=lambda c: c[0].hours)[:left]
+            for _, scope in costed:
+                base.merge(scope)
+        total = Plan()
+        for pl, _ in costed:
+            total.add(pl)
+        groups[g] = (total, base)
 
     plan = Plan()
     # The game often gates an achievement on a single flag ("re-enact an event at the museum")
     # and leaves the skill/quest requirements implicit; the wiki lists them.
     gated_by_flags_only = not any(t.get("kind") in ("skill", "quest", "achievement") for t in a.requirements)
     if gated_by_flags_only and ctx.achievement_reqs and name in ctx.achievement_reqs:
-        plan.add(requirement_tree_plan(ctx, ctx.achievement_reqs[name], seen))
-    chosen = sorted(groups.values(), key=lambda g: g.hours)[: a.required_groups or len(groups)]
-    for g in chosen:
+        plan.add(requirement_tree_plan(ctx, ctx.achievement_reqs[name], seen, paid))
+    chosen = sorted(groups.values(), key=lambda g: g[0].hours)[: a.required_groups or len(groups)]
+    for g, scope in chosen:
         plan.add(g)
+        if some_groups:
+            paid.merge(scope)
+    # A boss's feats want the levels its fight does (the game's tests only say "do it").
+    category = a.category or ""
+    if category.startswith("Combat / "):
+        from .. import drops
+
+        for skill, level in drops.fight_needs(ctx.player, category.split(" / ", 1)[1]).items():
+            fight = paid.level(ctx, skill, level)
+            if fight.hours:
+                fight.unknowns.append(f"{level} {skill} for the fight is ASSUMED from the boss's own levels")
+                plan.uncertain = True
+            plan.add(fight)
     plan.reward_hours += reward_hours(ctx, achievement_xp().get(name))[0]  # task-set lamps
     if not a.requirements:
         # We know nothing about what it takes; assume a generic activity.

@@ -863,10 +863,11 @@ class Context:
         """No guide method for the xp the bank can't cover (Summoning): pick the recipe that's cheapest to
         gather for, and plan its materials as a shortfall."""
         level = level_at_xp(skill, from_xp)
+        last = level_at_xp(skill, from_xp + rest - 1)
         g = self.gatherer
-        best = None
+        usable = []  # (level, hours per xp, recipe): what can be made somewhere on the way, by the level it opens at
         for r in catalogue():
-            if r["skill"] != skill or r.get("conversion") or r.get("daemonheim") or r["level"] > level \
+            if r["skill"] != skill or r.get("conversion") or r.get("daemonheim") or r["level"] > last \
                     or not _usable(r, self.player):  # Daemonheim recipes: inside a dungeon only, no training
                 continue
             r = effective(self.player, r)
@@ -874,19 +875,37 @@ class Context:
             if any(s is None for s in srcs):
                 continue
             unit = _recipe_seconds(r, self.player) / 3600 + sum(q * s.cost_per_unit for (_, q), s in zip(r["materials"], srcs))
-            if best is None or unit / r["xp"] < best[0]:
-                best = (unit / r["xp"], r)
-        if best is None:
+            usable.append((r["level"], unit / r["xp"], r))
+        if not any(lvl <= level for lvl, _, _ in usable):
             return False
-        r = best[1]
-        actions = math.ceil(rest / r["xp"])
-        need = {m: math.ceil(q * actions) - stock.get(m, 0) for m, q in r["materials"]}
-        for m, q in r["materials"]:
-            plan.items_used[m] = plan.items_used.get(m, 0) + min(math.ceil(q * actions), stock.get(m, 0))
-        plan.hours += actions * _recipe_seconds(r, self.player) / 3600 - self.cost.hours_for_xp(skill, int(from_xp), int(from_xp + rest))
+        # The cheapest recipe open at each level on the way, a stretch per recipe (before 2026-12-04 the recipe open
+        # now made the whole grind: Summoning 10 to 60 was 19,541 dreadfowl pouches, 306 h).
+        stretches: list[list] = []  # [recipe, xp]
+        at = from_xp
+        for stop in sorted({lvl for lvl, _, _ in usable if lvl > level}) + [None]:
+            end = from_xp + rest if stop is None else min(from_xp + rest, xp_at(skill, stop))
+            if end > at:
+                r = min((u for u in usable if u[0] <= level_at_xp(skill, at)), key=lambda u: u[1])[2]
+                if stretches and stretches[-1][0] is r:
+                    stretches[-1][1] += end - at
+                else:
+                    stretches.append([r, end - at])
+                at = end
+        need: dict[str, int] = {}
+        made = []
+        for r, xp in stretches:
+            actions = math.ceil(xp / r["xp"])
+            for m, q in r["materials"]:
+                need[m] = need.get(m, 0) + math.ceil(q * actions)
+            plan.hours += actions * _recipe_seconds(r, self.player) / 3600
+            made.append(f"{actions:,} {r['output']}" + (f" ({r['boost']})" if r.get("boost") else ""))
+        for m in need:
+            used = min(need[m], stock.get(m, 0))
+            plan.items_used[m] = plan.items_used.get(m, 0) + used
+            need[m] -= used
+        plan.hours -= self.cost.hours_for_xp(skill, int(from_xp), int(from_xp + rest))
         plan.steps = [s for s in steps if not s.startswith(f"then ~{rest:,.0f} more")] + [
-            f"then make {actions:,} {r['output']} for the last ~{rest:,.0f} xp (cheapest to gather for)",
-            *([r["boost"]] if r.get("boost") else [])]
+            f"then make {', then '.join(made)} for the last ~{rest:,.0f} xp (cheapest to gather for at each level)"]
         plan.materials_short = {m: n for m, n in need.items() if n > 0}
         plan.materials_unmodelled = False
         return True

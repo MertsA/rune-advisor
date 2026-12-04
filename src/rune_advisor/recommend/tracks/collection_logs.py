@@ -147,7 +147,7 @@ class _CollectionLogs:
             credit = min(need_hours, NEED_CREDIT_SHARE * hours)
             # The rest of the loot: coins and alchables, as time at the money-making rate less the casting.
             gp, casts = drop_coins_per_kill(src, set(c["items"]) | set(wanted))
-            coin_hours = max(0.0, kills * (gp / gathering.COINS_PER_HOUR - casts * HIGH_ALCH_SECONDS / 3600))
+            coin_hours = max(0.0, kills * (gp / gathering.LOOT_COINS_PER_HOUR - casts * HIGH_ALCH_SECONDS / 3600))
             guessed = 0.0
             if unknown:
                 unknowns.append("drop chance unknown for " + ", ".join(unknown) + " (not counted)")

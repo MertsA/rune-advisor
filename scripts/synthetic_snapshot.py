@@ -56,6 +56,8 @@ def snapshot(level: int, combat: int | None = None, items: dict[str, int] | None
 
     def skill(name: str) -> dict:
         lvl = max(10 if name == "HITPOINTS" else 1, combat if combat and name in COMBAT else level)
+        if name == "INVENTION" and level < 80:
+            lvl = 1  # the elite skill opens with Crafting, Divination and Smithing at 80
         return {"level": lvl, "xp": xp_at(name.capitalize(), lvl)}
 
     bank = [{"id": -1, "name": name, "config": "", "count": n, "placeholder": False}

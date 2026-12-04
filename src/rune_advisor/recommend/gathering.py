@@ -157,6 +157,12 @@ MIN_COINS_PER_HOUR = 20_000
 FULL_RATE_LEVEL = 90  # the average skill level from which the default rate applies in full
 
 
+# What a boss's spare loot is worth in hours: the rate set in rune_advisor.toml, else the full rate whatever the
+# account's levels (planning.context_for). At a level 10 account's 20k an hour the Kalphite King's drops "paid back"
+# nine tenths of his log; whoever can farm a boss makes money like a levelled account.
+LOOT_COINS_PER_HOUR = DEFAULT_COINS_PER_HOUR
+
+
 def default_coins_per_hour(player) -> float:
     """The money-making rate for an account that hasn't set one: ASSUMED to fall with the cube of the average
     skill level below 90 (2m an hour at 90+, ~590k at 60, ~175k at 40, ~43k at 25, 20k at least). A level 10

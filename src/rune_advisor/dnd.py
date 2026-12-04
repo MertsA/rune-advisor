@@ -58,6 +58,10 @@ class Reward:
     players: int = 1  # other players needed (Sinkholes: 2-5)
 
 
+CHINCHOMPA_HUNTER = 78  # the level Nyriki's portal wants
+SKELETAL_QUESTS = ("Rag and Bone Man", "Fur 'n Seek")  # the wish lists come after them (not in the quest list)
+
+
 def quest_done(p: PlayerState, title: str) -> bool:
     """True unless the player's quest list has the quest and it isn't done (unknown quests are taken as done)."""
     q = p.quests.get(title)
@@ -232,7 +236,8 @@ def rewards(p: PlayerState) -> list[Reward]:
                       xp={"Hunter": CHINCHOMPA_GAMES * CHINCHOMPA_POINTS * (per_point + CHINCHOMPA_LAMP_XP_PER_POINT)},
                       notes=["moth xp plus the 5 xp a point of Nyriki's Hunter lamp"],
                       assumptions=[f"a full {CHINCHOMPA_POINTS:,}-point game catching the best moth your level allows",
-                                   f"a reset gives both daily games ({CHINCHOMPA_GAMES})"]))
+                                   f"a reset gives both daily games ({CHINCHOMPA_GAMES})"],
+                      blocked=[] if hunter >= CHINCHOMPA_HUNTER else [f"Hunter {CHINCHOMPA_HUNTER}"]))
     cape = any(c in p.holdings for c in ("Agility cape", "Agility cape (t)", "Max cape", "Completionist cape"))
     pit_xp = PIT_CAPE_XP if cape and lvl("Agility") >= 99 else PIT_XP
     out.append(Reward("The Pit", "daily", minutes=4, xp={"Agility": pit_xp},
@@ -252,7 +257,8 @@ def rewards(p: PlayerState) -> list[Reward]:
         out.append(Reward("Tears of Guthix", "weekly", minutes=6, xp={skill: seconds * TEARS_PER_SECOND * tear},
                           notes=[f"pays your lowest skill ({skill} {lvl(skill)}): {tear} xp a tear for ~{seconds:.0f} s"
                                  + ("" if bowl else "; an ornate bowl (Crafting and Mining 80) would raise the tear cap to level 50")],
-                          assumptions=["one tear a second"]))
+                          assumptions=["one tear a second"],
+                          blocked=[] if quest_done(p, "Tears of Guthix") else ["Tears of Guthix"]))
     out.append(Reward("Penguin Hide and Seek", "weekly", minutes=PENGUIN_MINUTES,
                       choice=[Choice(PENGUIN_POINTS_PER_WEEK, lambda l: lamp_xp(l, "small"), what="penguin points (a small lamp each)")],
                       notes=[f"another {PENGUIN_POINTS_PER_WEEK} points: this week's twelve penguins and the polar bear"],
@@ -269,7 +275,8 @@ def rewards(p: PlayerState) -> list[Reward]:
     out.append(Reward("Skeletal Horror", "weekly", minutes=6,
                       xp={"Slayer": SKELETAL_SLAYER(lvl("Slayer")), "Prayer": SKELETAL_PRAYER(lvl("Prayer"))},
                       notes=["also a guaranteed elite clue scroll (1 in 12 a master after Pieces of Hate), not valued",
-                             "needs both wish lists (Rag and Bone Man II, Fur 'n Seek)"]))
+                             "needs both wish lists (Rag and Bone Man II, Fur 'n Seek)"],
+                      blocked=[q for q in SKELETAL_QUESTS if not quest_done(p, q)]))
     circus_xp: dict[str, float] = {}
     blocked = []
     mult = CIRCUS_FREEZER_MULT if quest_done(p, "Back to the Freezer") else 1.0
