@@ -43,6 +43,10 @@ def parse(text: str | None, quest_titles: set[str]) -> Requirements:
     rest = "; ".join(c for c in text.split(";") if not _OPTIONAL.search(c))
     # Longest titles first so "Dimension of Disaster: Curse of Arrav" wins over "Dimension of Disaster".
     for title in sorted(quest_titles, key=len, reverse=True):
+        if not title.strip():
+            # The game's quest list has a nameless entry: an empty title "matches" every text, and an account
+            # that hasn't "done" it lost every method with a requirement (all but one melee and ranged spot).
+            continue
         m = re.search(rf"(?<![\w'])(Partial\s+)?{re.escape(title)}(?![\w'])", rest, re.I)
         if m:
             if not m.group(1):

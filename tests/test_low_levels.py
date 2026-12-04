@@ -230,3 +230,13 @@ def test_a_method_that_uses_nothing_up_beats_a_run_that_costs_more_to_supply():
     assert isinstance(run, MaterialRun) and run.method == "Picking flowers" and run.covered
     assert run.describe() == ["Picking flowers (~50,000 xp/h, nothing used up)"]
     assert ctx._cheapest_to_gather([unknown], 100_000, {}, None) is None
+
+
+def test_the_nameless_quest_is_no_requirement():
+    """The game's quest list has an entry with no name. An empty title is found in every requirement text, so an
+    account that hadn't "done" it lost every method with a requirement."""
+    from rune_advisor import requirements
+
+    req = requirements.parse("Access to the Abyss; 88 Slayer", {"", "Lost City"})
+    assert req.quests == [] and req.skills == {"Slayer": 88}
+    assert requirements.parse("Lost City; 88 Slayer", {"", "Lost City"}).quests == ["Lost City"]
