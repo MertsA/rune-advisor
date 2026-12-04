@@ -46,7 +46,7 @@ def boss_overhead(ctx: Context) -> tuple[float, int]:
         m = combat.monster(name)
         if not guide or guide.group or not m or not m.get("life_points"):
             continue
-        _style, dps = combat.best_style(ctx.player, m)
+        _style, dps = combat.best_style(ctx.player, m, buffed=True)
         if dps > 0:
             gaps.append(3600 / guide.kills_per_hour - m["life_points"] / dps)
     if len(gaps) < 3:
@@ -122,7 +122,7 @@ class _CollectionLogs:
                 kph, how = boss.kills_per_hour, f"{boss.kills_per_hour:,.0f} kills/h ({boss.guide})"
                 if boss.group:
                     unknowns.append("the guide's rate is for a team")
-            elif sim := combat.kills_per_hour(p, src, overhead):
+            elif sim := combat.kills_per_hour(p, src, overhead, buffed=True):
                 kph, how = sim[0], f"{sim[0]:,.0f} kills/h (combat sim, {sim[1]})"
                 unknowns.append(f"no guide: kill rate simulated with {overhead:.0f}s overhead per kill"
                                 + (f" (fitted to {fitted} guided bosses)" if fitted else " (assumed)"))

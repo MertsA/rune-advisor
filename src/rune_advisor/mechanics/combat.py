@@ -547,20 +547,32 @@ def monster(name: str) -> dict | None:
     return None
 
 
-def best_style(player: PlayerState, target: dict) -> tuple[str, float]:
-    """(style, DPS) of the player's best owned loadout against a target."""
+def best_fight(player: PlayerState, target: dict) -> tuple[str, float, Buff]:
+    """(style, DPS, Buff) of the hardest the player can hit a target: the best owned loadout with the damage
+    prayer, combat potion and weapon poison they have. For a boss, where everything is switched on; what that
+    takes in prayer points is the caller's to cost (recommend/supplies.py)."""
     from ..gear import STYLES
 
+    return max(((s, fitted_dps(player, s, target, buff=b), b) for s in STYLES for b in buffs(player, s, target)),
+               key=lambda t: t[1])
+
+
+def best_style(player: PlayerState, target: dict, buffed: bool = False) -> tuple[str, float]:
+    """(style, DPS) of the player's best owned loadout against a target; `buffed` as best_fight."""
+    from ..gear import STYLES
+
+    if buffed:
+        return best_fight(player, target)[:2]
     return max(((s, fitted_dps(player, s, target)) for s in STYLES), key=lambda t: t[1])
 
 
-def kills_per_hour(player: PlayerState, name: str, overhead: float = DEFAULT_OVERHEAD_SECONDS
+def kills_per_hour(player: PlayerState, name: str, overhead: float = DEFAULT_OVERHEAD_SECONDS, buffed: bool = False
                    ) -> tuple[float, str, float] | None:
-    """(kills/h, style, seconds per kill) on a monster with the player's best style."""
+    """(kills/h, style, seconds per kill) on a monster with the player's best style; `buffed` as best_fight."""
     m = monster(name)
     if not m or not m.get("life_points"):
         return None
-    style, d = best_style(player, m)
+    style, d = best_style(player, m, buffed)
     if d <= 0:
         return None
     seconds = m["life_points"] / d + overhead

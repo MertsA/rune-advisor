@@ -167,7 +167,7 @@ def boss_sim_kills_per_hour(player: PlayerState, monster: str,
     m = tables()["monsters"].get(monster)
     if not m or not m.get("xp") or (m.get("members", True) and not player.members):
         return None
-    sim = combat.kills_per_hour(player, monster, overhead)
+    sim = combat.kills_per_hour(player, monster, overhead, buffed=True)  # a boss: prayers and potions on
     if sim is None or sim[0] <= 0:
         return None
     kph, how, _ = sim

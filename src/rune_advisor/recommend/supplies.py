@@ -78,10 +78,14 @@ def supplies(ctx: Context, monster_name: str, fight_hours: float, kills_per_hour
     m = combat.monster(monster_name)
     if not m or fight_hours <= 0:
         return None
-    style, dps = combat.best_style(p, m)
+    from ..drops import bosses
+
+    # A boss is fought with the damage prayer and potions on (as its kill rate assumes): their prayer points count.
+    style, dps, buff = combat.best_fight(p, m) if monster_name in bosses() else (*combat.best_style(p, m), combat.NO_BUFF)
     loadout = combat.fitted_loadout(p, style, m)
     options = sustain.setups(p, m, dps, kills_per_hour, loadout.armour, bones_dropped(monster_name), style,
-                             combat.loadout_stats(p, loadout)[0], worn=loadout)
+                             combat.loadout_stats(p, loadout, buff)[0], extra_drain=buff.drain,
+                             extra_using=buff.using, worn=loadout)
     if not options:
         return None
     # Damage is taken while the monster is up: the kill time's share of each kill (the rest is respawns, banking).
