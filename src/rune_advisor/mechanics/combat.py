@@ -360,7 +360,7 @@ SLAYER_HELMETS = (("Corrupted slayer helmet", 0.095, 0.145, None), ("Mighty slay
                   ("Black mask", 0.075, 0.125, "melee"), ("Hexcrest", 0.075, 0.125, "magic"),
                   ("Focus sight", 0.075, 0.125, "ranged"), ("Ensouled spectral lens", 0.075, 0.125, "necromancy"),
                   ("Spectral lens", 0.075, 0.125, "necromancy"))
-LENS_VAR = "SLAYER_HELMET_NECROMANCY_ATTACHMENT_UNLOCKED"  # not exported yet: `spectral_lens = true` under boosts
+LENS_VAR = "SLAYER_HELMET_NECROMANCY_ATTACHMENT_UNLOCKED"  # exported since 0.5.0; else `spectral_lens = true` under boosts
 
 
 def lens_attached(player: PlayerState) -> bool:

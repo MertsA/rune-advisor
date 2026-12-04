@@ -96,7 +96,7 @@ UNLOCKS: tuple[Unlock, ...] = (
                     "Corrupted slayer helmet"),
            affects=("Slayer",), weight=0.0, style="necromancy",
            notes=("measured on Slayer training; the lens drops more often on a Scabarite assignment, not counted; "
-                  "set spectral_lens = true under your boosts once it is on (the export doesn't say yet)",)),
+                  "an export from before plugin 0.5.0 doesn't say: set spectral_lens = true under your boosts once it is on",)),
     Unlock("antipoison_totem", "Buy the anti-poison totem",
            "Anti-poison totem: worn in the pocket slot, no monster's poison takes hold (Vorkath's and toxic pools "
            "excepted): no antipoison doses to carry or make",
