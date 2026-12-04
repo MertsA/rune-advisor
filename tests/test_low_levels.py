@@ -230,6 +230,9 @@ def test_a_method_that_uses_nothing_up_beats_a_run_that_costs_more_to_supply():
     assert isinstance(run, MaterialRun) and run.method == "Picking flowers" and run.covered
     assert run.describe() == ["Picking flowers (~50,000 xp/h, nothing used up)"]
     assert ctx._cheapest_to_gather([unknown], 100_000, {}, None) is None
+    # Past the guide's upper level for it the method still works: it stays in the comparison, and the step says so.
+    late = ctx._cheapest_to_gather([unknown], 100_000, {}, None, [dict(free, level_max=40)])
+    assert late.rate == 50_000 and "ASSUMED still usable" in late.method
 
 
 def test_the_nameless_quest_is_no_requirement():
