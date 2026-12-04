@@ -33,7 +33,7 @@ import dataclasses
 from itertools import combinations
 
 from ... import sim
-from ...drops import ASSUMED_RATES, TASK_ONLY_DROPS, WAVE_FINALES, cannot_farm, source_quests, spawned_from, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, BOSS_OVERHEAD_SECONDS
+from ...drops import ASSUMED_RATES, EXCLUDED_SOURCES, TASK_ONLY_DROPS, WAVE_FINALES, cannot_farm, source_quests, spawned_from, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, BOSS_OVERHEAD_SECONDS
 from ...gear import STYLES, _item, best_loadout, damage_score, equipment, owned_equipment
 from .. import gathering
 from ..base import HIGH_ALCH_SECONDS, Candidate, Context, drop_coins_per_kill
@@ -175,16 +175,33 @@ def _unlocks(ctx: Context, monster: str, items: list[str], work_hours: float = 0
     return plan
 
 
+def time_saved(gain: float) -> float:
+    """Percent of kill time a damage gain takes off: what gear ranks by (Candidate.score)."""
+    return 100 * gain / (1 + gain)
+
+
+# Throwables from seasonal events that carry weapon stats: never an upgrade to offer.
+NOVELTY = {"Snowball"}
+
 STYLE_SKILLS = {"melee": ("Attack", "Strength", "Defence"), "ranged": ("Ranged",), "magic": ("Magic",),
                 "necromancy": ("Necromancy",)}
 
 
-def upgrade_hours_saved(ctx: Context, style: str, gain: float) -> float:
+def upgrade_hours_saved(ctx: Context, style: str, gain: float, names: tuple[str, ...] | list[str] = ()) -> float:
     """Training hours a damage gain saves: kills come gain x faster, so the player's remaining training to
-    99 in the style's skills takes 1/(1+gain) as long (the roadmap's upgrade score x planned combat hours)."""
+    99 in the style's skills takes 1/(1+gain) as long (the roadmap's upgrade score x planned combat hours).
+    Only training past the level `names` are worn at counts: a level 70 bow saves nothing on the way to 70 (a
+    level 10 account's Winds of Waiko had paid for its own sixty levels with the training it "saved")."""
     p = ctx.player
-    planned = sum(ctx.level_plan(s, 99).hours for s in STYLE_SKILLS.get(style, ()) if s in p.skills and p.level(s) < 99)
-    return planned * gain / (1 + gain)
+    skills = [s for s in STYLE_SKILLS.get(style, ()) if s in p.skills and p.level(s) < 99]
+    worn_at = max((lvl for n in names if _item(n) for s, lvl in _item(n).reqs.items()
+                   if ("Hitpoints" if s == "Constitution" else s) in STYLE_SKILLS.get(style, ())), default=0)
+    planned = 0.0
+    for s in skills:
+        planned += ctx.level_plan(s, 99).hours
+        if min(worn_at, 99) > p.level(s):
+            planned -= ctx.level_plan(s, min(worn_at, 99)).hours
+    return max(0.0, planned) * gain / (1 + gain)
 
 
 MAX_CHAIN = 12  # recipe steps followed through intermediate gear (Deathdealer tier 90 back to tier 10)
@@ -202,7 +219,7 @@ def _crafted_gains(ctx: Context) -> dict[str, tuple[str, float]]:
     base = {s: damage_score(p, best_loadout(p, s)) for s in STYLES}
     out = {}
     for name in equipment()["items"]:
-        if name in owned or name not in made:
+        if name in owned or name not in made or name in NOVELTY:
             continue
         item = _item(name)
         if item is None or not (item.damage or item.bonus):
@@ -298,10 +315,10 @@ def _crafted(ctx: Context) -> list[Candidate]:
         if g and g.short:
             continue  # an input with no known source: the cost would be a fiction
         hours += gather_h + plan.hours
-        saved = upgrade_hours_saved(ctx, style, gain)
+        saved = upgrade_hours_saved(ctx, style, gain, [name])
         gross, hours = hours, max(MIN_REWARD_SHARE * hours, hours - saved)
         out.append(Candidate(
-            track="gear", title=f"craft {name} (+{gain:.0%} {style} damage)", value=round(100 * gain, 1), unit="% gain",
+            track="gear", title=f"craft {name} (+{gain:.0%} {style} damage)", value=round(100 * gain, 1), unit="% gain", score=time_saved(gain),
             cost_hours=round(hours, 2),
             details=[*lines, *(f"gather the other inputs: ~{gather_h:.1f}h" for _ in [0] if other), *plan.steps],
             uncertain=bool(unknowns) or plan.uncertain, why=f"+{gain:.0%} {style} damage, " + ("crafted from drops" if drops else "made from gathered materials")
@@ -341,16 +358,13 @@ def _bought_gains(ctx: Context) -> dict[str, tuple[str, float]]:
     return {n: out[n] for n in best.values()}
 
 
-# Shops behind a quest (the shop tables carry no access rule): the seller, the quest that opens it.
-SHOP_QUESTS = {"Culinaromancer's Chest": "Recipe for Disaster"}
-
 
 def _shop_quest(ctx: Context, name: str) -> Plan | None:
     """The quest a shop selling `name` needs, as a plan (None: no gate known, or done)."""
-    from ..gathering import tables_shops
+    from ..gathering import shop_quest, tables_shops
 
     for seller, *_ in tables_shops().get(name, []):
-        quest = SHOP_QUESTS.get(seller)
+        quest = shop_quest(seller)
         if quest and (q := ctx.player.quests.get(quest)) is not None and not q.done:
             plan = quest_plan(ctx, quest)
             plan.unknowns.append(f"{seller} opens a tier at a time with {quest}'s subquests: costed as the whole quest")
@@ -366,16 +380,24 @@ def _bought(ctx: Context) -> list[Candidate]:
     out = []
     for name, (style, gain) in _bought_gains(ctx).items():
         g = ctx.gatherer.plan({name: 1})
-        if g.short:
+        gate = _shop_quest(ctx, name)
+        if g.short and gate is not None:
+            # Only sold behind a quest (the gatherer leaves such shops out): its price there, the quest costed.
+            price = min((offer[2] for offer in gathering.tables_shops().get(name, []) if gathering.shop_quest(offer[0])),
+                        default=None)
+            if price is None:
+                continue
+            g = gathering.Gathering(coins=price, steps=[f"buy {name} ({price:,.0f} gp) once the quest is done"])
+        elif g.short:
             continue
         unlocks = _unlocks(ctx, "", [name])
-        if (gate := _shop_quest(ctx, name)) is not None:
+        if gate is not None:
             unlocks.add(gate)
         gross = g.hours + g.coins / gathering.COINS_PER_HOUR + unlocks.hours
-        saved = upgrade_hours_saved(ctx, style, gain)
+        saved = upgrade_hours_saved(ctx, style, gain, [name])
         hours = max(MIN_REWARD_SHARE * gross, gross - saved)
         out.append(Candidate(
-            track="gear", title=f"buy {name} (+{gain:.0%} {style} damage)", value=round(100 * gain, 1), unit="% gain",
+            track="gear", title=f"buy {name} (+{gain:.0%} {style} damage)", value=round(100 * gain, 1), unit="% gain", score=time_saved(gain),
             cost_hours=round(hours, 2), details=[*g.steps, *unlocks.steps], uncertain=unlocks.uncertain,
             why=f"+{gain:.0%} {style} damage over your best owned, from a shop"
             + (f"; faster kills save ~{saved:.1f}h of your remaining {style} training (cost {gross:.1f}h -> {hours:.1f}h)"
@@ -554,7 +576,7 @@ def _target_weapons(ctx: Context) -> list[Candidate]:
             else "; nothing planned it would shorten yet"
         out.append(Candidate(
             track="gear", title=f"make {what} (+{gain:.0%} {style} damage on {spot}s)", value=round(100 * gain, 1),
-            unit="% gain", cost_hours=round(net, 2),
+            unit="% gain", score=time_saved(gain), cost_hours=round(net, 2),
             details=[*lines, *(f"gather the other inputs: ~{gather_h:.1f}h" + (f" ({', '.join(g.steps[:4])})" if g.steps else "")
                                for _ in [0] if g), *plan.steps, *saves],
             uncertain=bool(unknowns) or plan.uncertain, why=why, skills=set(plan.skills),
@@ -601,13 +623,13 @@ class _Gear:
         p = ctx.player
         if not p.ironman:
             return []
-        gains = {**_combat_gains(ctx), **_tool_gains(ctx)}
+        gains = {n: g for n, g in {**_combat_gains(ctx), **_tool_gains(ctx)}.items() if n not in NOVELTY}
         by_source: dict[str, dict[str, float]] = {}
         rates: dict[str, tuple[float, str, bool] | None] = {}
         for name in gains:
             per_hour = {}
             for src, chance, qty in sources_of(name):
-                if not isinstance(chance, (int, float)) or chance * (qty or 1) < MIN_CHANCE:
+                if not isinstance(chance, (int, float)) or chance * (qty or 1) < MIN_CHANCE or EXCLUDED_SOURCES.search(src):
                     continue
                 if src not in rates:
                     rates[src] = _kill_rate(ctx, src)
@@ -642,14 +664,14 @@ class _Gear:
                 # Potions and food, made by hand by an ironman: simulated from the monster's attack where it has one.
                 supply, supply_note = supply_hours(ctx, src, kills / kph, kph, SUPPLY_TAX) if p.ironman else (0.0, "")
                 gross = kills / kph + supply + unlocks.hours
-                saved = upgrade_hours_saved(ctx, target, gain) if target in STYLES else 0.0
+                saved = upgrade_hours_saved(ctx, target, gain, names) if target in STYLES else 0.0
                 # The rest of the loot: coins and alchables, as time at the money-making rate less the casting.
                 gp, casts = drop_coins_per_kill(src, set(names))
                 coin_hours = max(0.0, kills * (gp / gathering.COINS_PER_HOUR - casts * HIGH_ALCH_SECONDS / 3600))
                 hours = max(MIN_REWARD_SHARE * gross, gross - saved - coin_hours)
                 pieces = ", ".join(sorted(names))
                 out.append(Candidate(
-                    track=self.name, title=f"Farm {src} for {pieces} (+{gain:.0%} {what})", value=round(100 * gain, 1), unit="% gain",
+                    track=self.name, title=f"Farm {src} for {pieces} (+{gain:.0%} {what})", value=round(100 * gain, 1), unit="% gain", score=time_saved(gain),
                     cost_hours=hours,
                     details=[f"~{kills:,.0f} kills for all {len(names)} ({' / '.join(f'1/{1 / items[n]:,.0f}' for n in sorted(names))}), {how}",
                              *unlocks.steps,

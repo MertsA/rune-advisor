@@ -322,7 +322,11 @@ class CostModel:
                         excluded.append(("Prayer", "Fort Forinthry chapel", [why]))
                         continue
                     r = basecamp.adjust_row(r, player)  # the Anachronia agility courses with the base camp Spa's bonus
-                    if missing := requirements.unmet(r.get("requirements"), player, tuple(row_skills(r))):
+                    done = (name := r.get("needs_achievement")) is None or \
+                        ((got := player.achievements.get(name)) is not None and got.completed)
+                    if not done:  # an altar a task set opens (the Chaos altar's 350% is the Elite Wilderness set's)
+                        excluded.append((r["skill"], r["method"], [name]))
+                    elif missing := requirements.unmet(r.get("requirements"), player, tuple(row_skills(r))):
                         excluded.append((r["skill"], r["method"], missing))
                     elif getattr(player, "ironman", False) and (th := requirements.th_only_items(r.get("requirements"))
                                                                 or requirements.th_only_mentions(r.get("method"))):

@@ -210,7 +210,11 @@ CASKETS_PER_HOUR = {"easy": 12.0, "medium": 8.0, "hard": 5.0, "elite": 3.0, "mas
 EXCLUDED_SOURCES = re.compile(r"Treasure Hunter|promotion|Christmas|Santa|Grotto|Halloween|Hween|Easter|Beach \(|"
                               r"The Beach|\(20\d\d\)|Archive|Squeal of Fortune|Solomon|Mystery box|Present|"
                               r"Holiday|Event|appearance token|Lottery|Golden Gnome|Summer of Adventure|Solstice|Genie's Wishes|Bundle|"
-                              r"Choosedays|Frank's Free Chest", re.I)
+                              r"Choosedays|Frank's Free Chest|"
+                              # a one-off task set reward and a Farming request's reward, not a hand-out
+                              r"^TzHaar-Hur-Zuh$|"
+                              # the Christmas events' boss and its Land of Snow fighters (a snowball was "gear")
+                              r"^Snowverload$|^Snow (mage|warrior|ranger)$", re.I)
 
 
 # Monsters that only appear in place of another: (the monster killed to make it appear, the chance a kill), from
@@ -310,6 +314,11 @@ def assumed_rate(player: PlayerState, source: str, style: tuple[str, float],
         if key == "scenery" and "chest" in source.lower():
             key = "chest"  # a chest wants a key or a reset: not a node to hit 60 times an hour
         n, why = ASSUMED_RATES[key]
+        if (c := hunter_creature(source)) and key in ("creature", "big game"):
+            # caught, not fought: its Hunter xp, and with `levels` its Hunter (and Slayer) level
+            if levels and (player.level("Hunter") < c["level"] or player.level("Slayer") < c.get("slayer", 0)):
+                return None
+            return n, "Hunter", n * c["xp"], why
         return n, skill, 0.0, why
     if (m.get("members", True) and not player.members) or (levels and (m.get("slayer_level") or 0) > player.level("Slayer")):
         return None
@@ -334,9 +343,25 @@ def source_kinds() -> dict[str, str]:
     return json.loads(path.read_text())["kinds"] if path.is_file() else {}
 
 
+@cache
+def hunter_creatures() -> dict[str, dict]:
+    """{creature: {level, xp, method, bait?, slayer?}} from the wiki's Hunter calculator data
+    (data/hunter_creatures.json, scripts/build_hunter_creatures.py)."""
+    path = datapkg.path("hunter_creatures.json")
+    return json.loads(path.read_text())["creatures"] if path.is_file() else {}
+
+
+def hunter_creature(source: str) -> dict | None:
+    """The Hunter data of a drop source that is a creature to catch ("Carnivorous chinchompa (Hunter)" too)."""
+    known = hunter_creatures()
+    return known.get(source) or known.get(source.removesuffix(" (Hunter)"))
+
+
 def source_kind(source: str) -> str:
     if source in bosses():
         return "monster"  # "The Twin Furies" page vs the boss: bosses get the boss rules whatever the page is
+    if (c := hunter_creature(source)) and c["method"] == "Big Game Hunting":
+        return "big game"
     kind = source_kinds().get(source)
     if kind:
         return kind
@@ -358,6 +383,28 @@ def level_needs(player: PlayerState, source: str) -> dict[str, int]:
     m = tables()["monsters"].get(name) or {}
     if (lvl := int(m.get("slayer_level") or 0)) > player.level("Slayer"):
         need["Slayer"] = lvl
+    # Who can fight it: ASSUMED from the monster's own Attack / Defence level (its tier: hill giants 22, green
+    # dragons 45, the King Black Dragon 60, rune dragons 90), wanted in the player's best combat skill, ten levels
+    # less for an ordinary monster. Nothing else stops a level 10 account being sent to the King Black Dragon at a
+    # guide's rate or to rune dragons at a flat guess; the kill rates don't ask whether the player survives.
+    from .mechanics import combat
+
+    best = max(COMBAT_STYLE_SKILLS, key=player.level)
+    stats = combat.monster(name) or {}
+    tier = min(99, max(int(stats.get("attack_level") or 0), int(stats.get("defence_level") or 0)))
+    want = tier if name in bosses() else tier - FIGHT_MARGIN
+    if want > player.level(best):
+        need[best] = max(need.get(best, 0), want)
+    if not m and source_kind(name) == "monster" and name not in WAVE_FINALES and spawned_from(name) is None:
+        # A monster page with no stats (mostly a boss's page name: The Twin Furies) is rated at a flat guess, so
+        # nothing says who can fight it: ASSUMED to want ASSUMED_BOSS_LEVEL in the player's best combat skill.
+        if player.level(best) < ASSUMED_BOSS_LEVEL:
+            need[best] = ASSUMED_BOSS_LEVEL
+    if (c := hunter_creature(name)) and source_kind(name) in ("creature", "big game"):
+        if c["level"] > player.level("Hunter"):
+            need["Hunter"] = c["level"]
+        if c.get("slayer", 0) > player.level("Slayer"):
+            need["Slayer"] = max(need.get("Slayer", 0), c["slayer"])
     if name in bosses() and (guide := boss_kills_per_hour(player, name)) is not None:
         for sk, lvl in (guide.row.get("skills") or {}).items():
             sk = SKILL_ALIASES.get(sk, sk)
@@ -366,6 +413,9 @@ def level_needs(player: PlayerState, source: str) -> dict[str, int]:
     return need
 
 
+COMBAT_STYLE_SKILLS = ("Attack", "Ranged", "Magic", "Necromancy")
+ASSUMED_BOSS_LEVEL = 80
+FIGHT_MARGIN = 10
 LOOT_TABLE = re.compile(r"^(.+) loot \((story|normal|hard)\)$")
 # Bosses that are a minigame's last wave (the Fight Cave, the Fight Kiln): reached after the waves before them, so
 # the combat sim's rate on the boss alone is no kill rate.

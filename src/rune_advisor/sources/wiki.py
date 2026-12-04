@@ -91,6 +91,9 @@ class QuestInfo:
     # Items the quest needs (the infobox's "items required", consumed or not): {item: quantity}. A player
     # without one has to get it first (an ironman's Wandering Ga'al needs a ring of stone: a rare drop).
     items: dict[str, int] = field(default_factory=dict)
+    # From the game's own quest definition (game_configs.quest_prereqs, merged in by planning.with_game_prereqs):
+    quest_points: int = 0  # quest points needed to start it
+    combat: int = 0  # the level of the toughest enemy its combat note names (0: none named)
 
 
 # One "items required" bullet: an optional count ("4", "A", "an"), then the item's link. Only the first link

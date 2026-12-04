@@ -18,7 +18,7 @@ from ..sources.plugin_db import SKILLTYPE_TO_NAME
 from ..cost import WIKI_SKILL_NAMES
 from ..xp import SKILL_ALIASES, lamp_xp, level_cap, xp_at
 from .base import Context
-from .. import blessings, respect
+from .. import blessings, requirements, respect
 from ..reputation import BEST_REP_PER_HOUR, FACTION_ACHIEVEMENTS
 from . import gathering
 
@@ -312,10 +312,15 @@ def skill_plan(ctx: Context, skill: str, level: int) -> Plan:
                 unknowns=[f"{skill}: supplies not fully costed"] if short else [])
 
 
+ENEMY_LEVEL_PER_SKILL = 1.4  # a player with every combat skill at N has a combat level of about 1.4 N
+HOURS_PER_QUEST_POINT = 0.4  # ASSUMED: what a quest point costs among the quests a requirement doesn't name
+
+
 def quests_plan(ctx: Context, titles: list[str]) -> Plan:
     """Plan to finish a set of quests: their lengths plus the highest skill requirement among them."""
     incomplete = incomplete_quests(ctx, include_unlisted=True)
     plan, skill_reqs = Plan(), {}
+    points, enemy = 0, (0, "")
     for t in titles:
         q = incomplete.get(t)
         if q is None:
@@ -352,6 +357,8 @@ def quests_plan(ctx: Context, titles: list[str]) -> Plan:
                 if short <= 0:
                     continue
                 got = item_plan(ctx, item, short)
+                if got is None and item.lower() not in requirements._known_items():
+                    continue  # a linked page that is no item ("Runes", "Food"): advice, nothing to get
                 if got is None:
                     plan.uncertain = True
                     plan.steps.append(f"get {item} for {t} (not in your export, no source known)")
@@ -361,8 +368,30 @@ def quests_plan(ctx: Context, titles: list[str]) -> Plan:
         if info is None and not q.eligible:
             plan.uncertain = True  # can't see why it's ineligible
             plan.unknowns.append(f"no wiki data on {t}'s requirements")
+        points = max(points, info.quest_points if info else 0)
+        if info and info.combat > enemy[0]:
+            enemy = (info.combat, t)
     for skill, lvl in skill_reqs.items():
         plan.add(skill_plan(ctx, skill, lvl))
+    if enemy[0]:
+        # The toughest enemy the quests' combat notes name, as the level its fight is ASSUMED to take in the
+        # player's best combat skill: an enemy's level / 1.4 is the skill level of a player of that combat
+        # level, less the margin an ordinary monster gets (drops.FIGHT_MARGIN).
+        from ..drops import COMBAT_STYLE_SKILLS, FIGHT_MARGIN
+
+        best = max(COMBAT_STYLE_SKILLS, key=ctx.player.level)
+        want = min(99, round(enemy[0] / ENEMY_LEVEL_PER_SKILL)) - FIGHT_MARGIN
+        if want > max(ctx.player.level(best), skill_reqs.get(best, 0)):
+            plan.add(skill_plan(ctx, best, want))
+            plan.uncertain = True
+            plan.unknowns.append(f"{enemy[1]} has a level {enemy[0]} enemy to defeat: {want} {best} ASSUMED enough")
+    short = points - ctx.player.quest_points - sum(q.quest_points for t in plan.quests[:-1] if (q := incomplete.get(t)))
+    if short > 0:
+        # Quest points the bundle itself doesn't bring: other quests, at an ASSUMED time a point.
+        plan.hours += short * HOURS_PER_QUEST_POINT
+        plan.uncertain = True
+        plan.needs.append(f"{points} quest points (have {ctx.player.quest_points}, ~{short * HOURS_PER_QUEST_POINT:.1f}h)")
+        plan.unknowns.append(f"{short} more quest points from other quests: {HOURS_PER_QUEST_POINT:g}h a point ASSUMED")
     plan.steps.append("do " + ", ".join(plan.quests) if plan.quests else "")
     plan.steps = [s for s in plan.steps if s]
     return plan
@@ -457,6 +486,13 @@ def item_plan(ctx: Context, item: str, qty: int = 1, gather: bool = True) -> Pla
             needs=[f"{desc} from {r.source} (~{hours:.1f}h)"],
             unknowns=["kill rate estimated from gear"] if r.how.startswith("estimated") else [],
             steps=[f"get {desc} as a drop: ~{hours:.1f}h at {r.how} ({r.source})"]))
+    if gather and ctx.player.ironman and ctx.gatherer.source(item) is not None:
+        # A drop only the gatherer rates (a flagged estimate at scenery or a creature): its plan, not "no source".
+        g = ctx.gatherer.plan({item: qty})
+        if item not in g.short:
+            return Plan(hours=g.hours, uncertain=True, needs=[f"{desc} (~{g.hours:.1f}h)"],
+                        calendar_hours=g.calendar_hours, unknowns=[f"{item}: a flagged estimate"],
+                        steps=[f"get {desc}: ~{g.hours:.1f}h"] + ["  " + s for s in g.steps])
     return None
 
 

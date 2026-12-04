@@ -136,10 +136,13 @@ class Candidate:
     # Plan.net_hours), which is right for ranking but not for filling a session: the lamp comes after.
     play_hours: float | None = None
     calendar_hours: float = 0.0  # real time it waits on beside the play (Plan.calendar_hours)
+    # What ranks it where `value` (what is shown) would mislead: a damage gain of +27,000% over no weapon at all
+    # is not ten times a gain of +2,700%, so gear ranks by the share of kill time saved (gain / (1 + gain)).
+    score: float | None = None
 
     @property
     def efficiency(self) -> float:
-        return self.value / (self.cost_hours + OVERHEAD_HOURS)
+        return (self.value if self.score is None else self.score) / (self.cost_hours + OVERHEAD_HOURS)
 
 
 @dataclass

@@ -119,6 +119,8 @@ def adjust_row(row: dict, player: PlayerState) -> tuple[dict | None, str | None]
     for key in ("xp_per_hour_low", "xp_per_hour_high"):
         if out.get(key):
             out[key] = out[key] * scale
+    if rec := out.get("recipe"):  # the xp a bone follows the tier too
+        out["recipe"] = {**rec, "variants": [{**v, "xp": v["xp"] * scale} for v in rec["variants"]]}
     return out, None
 
 

@@ -27,10 +27,36 @@ def apply_rates(settings) -> None:
             gathering.PLAY_HOURS_PER_DAY = float(settings.play_hours_per_day)
 
 
+def with_game_prereqs(quest_info):
+    """`quest_info` with what the game's own quest definitions say a quest needs: the quests before it (the wiki's
+    table has none), the higher of each skill level, its quest points and its toughest enemy."""
+    from dataclasses import replace
+    from .sources import game_configs
+
+    known = game_configs.quest_prereqs()
+
+    def lookup(title: str):
+        info, game = quest_info(title), known.get(title)
+        if game is None:
+            return info
+        if info is None:
+            info = wiki.QuestInfo(name=title, length=None)
+        skills = {s: lvl for s, lvl in info.skill_reqs.items() if s.lower() != "quest points"}
+        for s, lvl in game["skills"].items():
+            skills[s] = max(skills.get(s, 0), lvl)
+        return replace(info, skill_reqs=skills, linked_pages=list(dict.fromkeys([*info.linked_pages, *game["quests"]])),
+                       quest_points=max(game["quest_points"], info.skill_reqs.get("quest points", 0)),
+                       combat=game["combat"])
+    return cache(lookup)
+
+
 def context_for(player, settings, client: CachedClient, members: bool | None = None, quest_info=None) -> Context:
     """The planning Context for a loaded player: group mates, membership, cost model and the wiki's tables.
     `quest_info` replaces the per-quest wiki lookup (the web planner answers it from one prefetched table)."""
     player_name = player.name
+    if not settings.coins_per_hour:  # no rate of the user's: one that fits the account
+        from .recommend import gathering
+        gathering.COINS_PER_HOUR = gathering.default_coins_per_hour(player)
     if settings.in_group(player_name):
         load_group(player, settings)
         mates = ", ".join(m for m in settings.group if m.lower() != player_name.lower())
@@ -66,7 +92,7 @@ def context_for(player, settings, client: CachedClient, members: bool | None = N
     return Context(
         player=player,
         cost=cost,
-        quest_info=quest_info or cache(lambda t: wiki.fetch_quest(client, t)),
+        quest_info=with_game_prereqs(quest_info or cache(lambda t: wiki.fetch_quest(client, t))),
         resources=load_pool(player, settings.resources),
         achievement_reqs=wiki.fetch_achievement_requirements(client, ironman=player.ironman),
         farming=settings.farming,

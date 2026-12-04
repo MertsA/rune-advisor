@@ -22,6 +22,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
@@ -197,6 +198,34 @@ def load() -> GameConfigs | None:
     """The planner's configs: the active data package's, else the bundled ones (the export API reads `read()`)."""
     from .. import datapkg
     return GameConfigs.read(datapkg.path("game_configs"))
+
+
+_ENEMY_LEVEL = re.compile(r"\blevel(?:s)?\s+(?:of\s+)?(?:at\s+least\s+|up\s+to\s+)?(\d{1,4})(?:\s*(?:-|to)\s*(\d{1,4}))?", re.I)
+
+
+@lru_cache(maxsize=1)
+def quest_prereqs() -> dict[str, dict]:
+    """{quest: {"quests": [names], "skills": {skill: level}, "quest_points": n, "combat": level}} from the game's
+    quest definitions: the quests that must be done first, the levels and quest points to start it, and the
+    highest level its combat note names ("You will need to defeat four level 88-98 enemies": 98; 0 when it names
+    none). The wiki's quest table only carries skill levels, so without this a new account saw every quest as
+    startable (Dream Mentor an hour's work, with Lunar Diplomacy and its chain not done)."""
+    from ..xp import SKILL_ALIASES
+
+    configs = load()
+    out: dict[str, dict] = {}
+    for q in (configs.quests.values() if configs else ()):
+        if q.get("deprecated"):
+            continue
+        skills = {}
+        for s in _as_list(q.get("preReqSkills")):
+            name = str(s.get("skill", "")).title()
+            skills[SKILL_ALIASES.get(name, name)] = int(s.get("level") or 0)
+        note = str((q.get("params") or {}).get("QUEST_COMBAT") or "")
+        levels = [int(n) for m in _ENEMY_LEVEL.finditer(note) for n in m.groups() if n]
+        out[q["name"]] = {"quests": [str(t) for t in _as_list(q.get("preReqQuests"))], "skills": skills,
+                          "quest_points": int(q.get("preReqQuestPoints") or 0), "combat": max(levels, default=0)}
+    return out
 
 
 def expand_snapshot(snap: dict[str, Any], configs: GameConfigs) -> tuple[dict[str, Any], list[str]]:

@@ -270,13 +270,36 @@ def test_missing_levels_are_costed_not_skipped():
     from rune_advisor import drops
     from rune_advisor.models import PlayerState, Skill
 
-    p = PlayerState(name="x", skills={"Slayer": Skill("Slayer", 95, 9_140_782)})
+    p = PlayerState(name="x", skills={"Slayer": Skill("Slayer", 95, 9_140_782), "Ranged": Skill("Ranged", 99, 13_034_431)})
     # Wyverns need Slayer 96: no kill rate with the gate, a rate plus the level to train without it.
     assert drops.level_needs(p, "Wyvern") == {"Slayer": 96}
     assert drops.estimated_kills_per_hour(p, "Wyvern", ("Ranged", 500_000.0)) is None
     assert drops.estimated_kills_per_hour(p, "Wyvern", ("Ranged", 500_000.0), levels=False) is not None
     p.skills["Slayer"] = Skill("Slayer", 96, 9_684_577)
     assert drops.level_needs(p, "Wyvern") == {}
+
+
+def test_a_monster_far_above_the_player_wants_combat_levels_first():
+    """Kill rates don't ask whether the player survives: a level 10 account was sent to the King Black Dragon at
+    its guide's rate and to rune dragons at a flat guess. A monster's own Attack / Defence level is the level its
+    fight is ASSUMED to take, in the player's best combat skill (ten less off a boss)."""
+    from rune_advisor import drops
+    from rune_advisor.models import PlayerState, Skill
+    from rune_advisor.xp import xp_at
+
+    low = PlayerState(name="x", skills={"Attack": Skill("Attack", 10, xp_at("Attack", 10)), "Slayer": Skill("Slayer", 99, 13_034_431)})
+    assert drops.level_needs(low, "Cow") == {}
+    assert drops.level_needs(low, "King Black Dragon").get("Attack") == 60  # a boss: its tier
+    assert drops.level_needs(low, "Rune dragon").get("Attack") == 82  # Attack 92, ten less
+    assert drops.level_needs(low, "The Twin Furies").get("Attack") == drops.ASSUMED_BOSS_LEVEL  # no stats at all
+    high = PlayerState(name="x", skills={"Magic": Skill("Magic", 90, xp_at("Magic", 90)), "Slayer": Skill("Slayer", 99, 13_034_431)})
+    assert not {"Attack", "Magic"} & set(drops.level_needs(high, "Rune dragon"))
+    # A creature that is caught wants its Hunter level, and a Big Game Hunter one its Slayer level too.
+    hunter = PlayerState(name="x", skills={"Attack": Skill("Attack", 99, 13_034_431)})
+    assert drops.level_needs(hunter, "Bagrada rex") == {"Hunter": 75, "Slayer": 55}
+    assert drops.assumed_rate(hunter, "Bagrada rex", ("Attack", 1e5)) is None
+    n, skill, xph, _ = drops.assumed_rate(hunter, "Bagrada rex", ("Attack", 1e5), levels=False)
+    assert skill == "Hunter" and xph == n * 6000
 
 
 def test_slayer_boosts_and_task_only_drops():

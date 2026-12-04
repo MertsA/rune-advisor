@@ -525,6 +525,13 @@ def gather_rate(player: PlayerState, item: str) -> tuple[str, Rate] | None:
     return best
 
 
+@cache
+def gathered_items() -> frozenset[str]:
+    """Every item some simulated tree or rock gives, at any level."""
+    blank = PlayerState(name="")
+    return frozenset(item for r in woodcutting_rates(blank, 120) + mining_rates(blank, 120) for item in r.yields())
+
+
 SIM_BAND = 5  # levels per simulated method row
 
 

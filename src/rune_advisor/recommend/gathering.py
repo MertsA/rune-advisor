@@ -63,7 +63,7 @@ from ..gear import equipment
 from ..level_boosts import plan_boost, reach
 from ..models import PlayerState, Skill
 from ..reputation import REP_PER_ITEM, remaining, value_per_rep
-from ..xp import xp_at
+from ..xp import level_cap, xp_at
 from ..mechanics.farming import expected_yield
 from ..mechanics import is_stackable
 from ..mechanics.processing import effective
@@ -152,6 +152,51 @@ WINDOW_PASSES = 5
 # rough ironman money-making rate. `coins_per_hour` in rune_advisor.toml replaces it (read at call time, so
 # the CLI sets it here before planning).
 COINS_PER_HOUR = 2_000_000
+DEFAULT_COINS_PER_HOUR = 2_000_000
+MIN_COINS_PER_HOUR = 20_000
+FULL_RATE_LEVEL = 90  # the average skill level from which the default rate applies in full
+
+
+def default_coins_per_hour(player) -> float:
+    """The money-making rate for an account that hasn't set one: ASSUMED to fall with the cube of the average
+    skill level below 90 (2m an hour at 90+, ~590k at 60, ~175k at 40, ~43k at 25, 20k at least). A level 10
+    account buying 237,000 gp of beef was costed at seven minutes of money making."""
+    levels = [min(99, s.level) for s in player.skills.values()]
+    if not levels:
+        return DEFAULT_COINS_PER_HOUR
+    share = min(1.0, sum(levels) / len(levels) / FULL_RATE_LEVEL)
+    return max(MIN_COINS_PER_HOUR, DEFAULT_COINS_PER_HOUR * share ** 3)
+
+
+# Shops in a place a quest opens (the shop tables carry no access rule): hand-written from the wiki's pages for
+# the places. A new account bought vial packs on Lunar Isle and a dusty key in the Legends' Guild. Far from
+# complete (345 shops); a guild's level or quest point rule isn't here.
+SHOP_QUESTS = [
+    (r"^Culinaromancer's Chest$", "Recipe for Disaster"),
+    (r"^Legends' Guild ", "Legends' Quest"),
+    (r"^Happy Heroes' H'emporium$", "Heroes' Quest"),
+    (r"^Moon Clan ", "Lunar Diplomacy"),
+    (r"^Lletya ", "Mourning's End Part I"),
+    (r"\(Prifddinas\)$", "Plague's End"),
+    (r"^Miscellanian |^Etceteria Fish$|^Greengrocer of Miscellania$", "The Fremennik Trials"),
+    (r"^Neitiznot Supplies$", "The Fremennik Isles"),
+    (r"^Zanaris General Store$", "Lost City"),
+    (r"^Dorgesh-Kaan ", "Death to the Dorgeshuun"),
+    (r"Keldagrim", "The Giant Dwarf"),
+    (r"^Port Phasmatys General Store$|^General Store \(Canifis\)$", "Priest in Peril"),
+]
+
+
+@cache
+def shop_quest(shop: str) -> str | None:
+    """The quest that opens the place `shop` is in (SHOP_QUESTS), if any is known."""
+    return next((quest for pattern, quest in SHOP_QUESTS if re.search(pattern, shop)), None)
+
+
+# A source that wants a level beats one usable now when training the level costs less than this many units'
+# saving (Gatherer._pick): the amount isn't known where one unit's source is chosen.
+UNLOCK_BREAKEVEN_UNITS = 5
+IRONMAN_UNLOCK_FACTOR = 5.0  # an ironman's levels cost their supplies too: the rate-only estimate times this
 
 
 @dataclass
@@ -283,6 +328,7 @@ class Gatherer:
         self._unlock_hours: dict[tuple[str, int], float] = {}
         self._dis_options: dict[str, list[Source]] = {}
         self._swap_shards: dict[str, int] = {}
+        self._options: dict[str, list[Source]] = {}  # item -> every source found for it (source_for, complete_source)
         self._alternates: dict[str, list[Source]] = {}  # item -> its sources in order, when a passive one wins
         self._held_value: dict[str, float] = {}
         self._at_level: dict[tuple[str, int], PlayerState] = {}  # the player with one skill at another level
@@ -529,6 +575,8 @@ class Gatherer:
                     # a pack, gift or casket (opened: _container_options); a source a simulated or guide row already
                     # rates (a hotspot: a guess never stands in for real data); an Archaeology collection (handed in)
                     continue
+                if src.endswith(" (Farming)"):
+                    continue  # a patch's page: its crop is grown (the farm model), not picked 60 times an hour
                 if (assumed := assumed_rate(self.ctx.player, src, self.ctx.combat_style, levels=False)) is None:
                     continue
                 kph, skill, xph, why = assumed
@@ -540,7 +588,9 @@ class Gatherer:
             kph, skill, xph = est
             # A plant's or patch's crop (harmony moss off a pillar, limpwurt off its plant) is grown: the farm model
             # covers it, not a guessed rate at the scenery.
-            skip = crops() if spot.endswith(")") and "ASSUMED" in spot and source_kind(src) == "scenery" else ()
+            # Nor ores and logs: their rocks and trees are simulated with their levels (a level 10 miner was sent
+            # to the Living Rock Caverns' concentrated coal, Mining 77, at a guessed 60 an hour).
+            skip = crops() | sim.gathered_items() if spot.endswith(")") and "ASSUMED" in spot and source_kind(src) == "scenery" else ()
             best: dict[str, float] = {}
             for name, chance, qty, _ in tables()["sources"].get(src, []):
                 if name in skip:
@@ -583,6 +633,7 @@ class Gatherer:
             # Worked out while an item further up was still open (Augmentor -> components -> disassembling gear that
             # takes an Augmentor): right for this walk, but not cached, or the item would stay "unsourced" for good.
             self._sources.pop(item, None)
+            self._options.pop(item, None)
             self._alternates.pop(item, None)
             self._provisional[item] = (result, frozenset(hits))
         return result
@@ -594,6 +645,8 @@ class Gatherer:
         for shop, stock, price, members, *flags in tables_shops().get(item, []):
             if members and not p.members:
                 continue
+            if (gate := shop_quest(shop)) and (q := p.quests.get(gate)) is not None and not q.done:
+                continue  # a shop in a place its quest opens: quests block a source
             pack = flags[0] if flags else None  # {"pack": name, "each": contents}: bought as packs, opened into notes
             per_hour, calendar = stock * 3600 / SHOP_REFILL_SECONDS, 0.0
             if pack:
@@ -697,7 +750,8 @@ class Gatherer:
             why = f"{n:g} {casket.group(1)} clues solved an hour"
             options.append(Source("earn", f"solve {casket.group(1)} clue scrolls (ASSUMED rate: {why})", 1 / n, flag=why))
         options += self._disassembly_sources(item)[:1]
-        best = min(options, key=lambda o: (not o.complete, self.net_cost(o)), default=None)
+        best = self._pick(options, UNLOCK_BREAKEVEN_UNITS)
+        self._options[item] = options
         if best is not None and best.passive:
             # What a plan falls back on past what a passive supply brings in over its window: the options in
             # order, so a weekly claim runs into the kingdom's supply before anything is gathered by hand.
@@ -738,7 +792,56 @@ class Gatherer:
         """source(), but only when its whole chain is costed (no unsourced input, no level to train first):
         for comparing per-unit costs, where a partial chain would look cheaper than it is."""
         src = self.source(item)
-        return src if src is not None and src.complete else None
+        if src is None or src.complete:
+            return src
+        return min((o for o in self._options.get(item, ()) if o.complete), key=self.net_cost, default=None)
+
+    def _unlock_estimate(self, src: Source) -> float:
+        """Rough hours to train the levels a source wants: the skills' rates only (no supplies), times
+        IRONMAN_UNLOCK_FACTOR for an ironman, whose training also gathers. For ranking sources; a plan that uses
+        the source costs the levels properly (_cost_unlock)."""
+        p = self.ctx.player
+        hours = sum(self.ctx.cost.hours_to_level(s, p.xp(s), lvl) for s, lvl in src.unlock.items() if p.level(s) < lvl)
+        return hours * (IRONMAN_UNLOCK_FACTOR if p.ironman else 1.0)
+
+    def _pick(self, options: list[Source], units: float, real: bool = False) -> Source | None:
+        """The option that gets `units` of the item cheapest, a level it wants trained once on top. Chains with an
+        unsourced input lose to any without. (Before 2026-12-03 any source usable now beat every source wanting
+        a level: a level 10 account got steel bars from implings at two hours each, not by smelting.)"""
+        def unlock(o: Source) -> float:
+            if not o.unlock:
+                return 0.0
+            if not real or self._unlocking:
+                return self._unlock_estimate(o)
+            total = 0.0
+            for s, lvl in o.unlock.items():
+                if self.ctx.player.level(s) < lvl:
+                    if (s, lvl) not in self._unlock_hours:
+                        self._unlocking = True
+                        try:
+                            self._unlock_hours[s, lvl] = self.ctx.level_plan(s, lvl).hours
+                        finally:
+                            self._unlocking = False
+                    total += self._unlock_hours[s, lvl]
+            return total
+        return min(options, key=lambda o: (bool(o.unsourced), self.net_cost(o) * units + unlock(o)), default=None)
+
+    def source_for(self, item: str, n: float) -> Source | None:
+        """source(), chosen for `n` units: a source wanting a level pays for it over the whole amount. The levels
+        are costed as a plan would (level plans) only where the rough estimate says such a source may win."""
+        src = self.source(item)
+        options = self._options.get(item)
+        if src is None or not options or src.passive or self._unlocking:
+            return src
+        # Passive supplies keep their own order (claim, kingdom, then by hand: _alternates); the amount only
+        # settles whether a source wanting a level is worth its training.
+        options = [o for o in options if not o.passive]
+        if not any(o.unlock for o in options):
+            return src
+        pick = self._pick(options, max(1.0, n))
+        if pick is not None and pick.unlock:
+            pick = self._pick(options, max(1.0, n), real=True)
+        return pick or src
 
     def _simulated(self, item: str) -> Source | None:
         # The player's own rates, the same whatever else is being worked out: memoised (recipe cycles walk an item
@@ -784,7 +887,9 @@ class Gatherer:
                 self._at_level[skill, level] = replace(p, skills={**p.skills, skill: Skill(skill, level, xp_at(skill, level))})
             return self._at_level[skill, level]
         for skill in ("Woodcutting", "Mining"):
-            base, top = p.level(skill), reach(p, skill)
+            # Any level up to the cap: within a boost's reach it can be boosted, past it the level is trained
+            # (the plan weighs both: _cost_unlock). Missing levels are costed, never a reason to have no source.
+            base, top = p.level(skill), max(reach(p, skill), level_cap(skill, p.members))
             if top <= base or (found := sim.gather_rate(at(skill, top), item)) is None or found[0] != skill:
                 continue
             for level in range(base + 1, top + 1):
@@ -1017,7 +1122,7 @@ class Gatherer:
         if (gp := short.get("Coins", 0)) > 0:
             g.coins += gp
             short = {k: v for k, v in short.items() if k != "Coins"}
-        sources = {item: self.source(item) for item in short}
+        sources = {item: self.source_for(item, n) for item, n in short.items()}
         tier = self.junk_tier()
 
         def disassemblies(item: str) -> int:
