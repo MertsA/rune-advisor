@@ -28,6 +28,11 @@ below it is waiting for; but only while that spender is off cooldown. Between it
 ultimate above it fires when the bar is full: which spenders can share a bar with an ultimate is a matter of their
 cooldowns, and the search finds it.
 
+The bar is taken to be the game's own: Auto Revolution (December 2026) sets up and reorders the first twelve
+slots from the weapon, the combat levels and the unlocked abilities (the user, 2026-12-03: assume it; it isn't on
+the beta yet, so its actual bars are unseen). ASSUMED as good as the best twelve-slot order found here; when the
+beta has it, record its bars and play those instead.
+
 `best_bar` orders the bar by hill-climbing on kill time (move one ability at a time), once for short fights and once
 for long ones; `rate` is the resulting percent of ability damage per tick for a target of a given toughness,
 interpolated over a grid. Nothing here is fitted: a different answer needs a different mechanic.
@@ -53,6 +58,7 @@ GCD_TICKS = 3
 TICK_SECONDS = 0.6
 SPIRIT_TICKS = 105  # measured: a conjure's spirits end 105 ticks after the cast, and it is recast on that tick
 SPIRIT_ARRIVES = 5  # ticks from the cast until the spirit is out and can be commanded (measured)
+AUTO_SLOTS = 12  # the slots Auto Revolution fills (two more are the player's utility slots)
 VOLLEY_AT = 2  # Residual Souls at which Revolution fires Volley of Souls (measured: at 2 and 3, never at 1)
 # A conjure's bar slot is its command while the spirit is out (measured): the skeleton's on its own cooldown, the
 # ghost's once per conjure (Haunted's bonus damage is not modelled). The zombie's would blow it up: left alone.
@@ -429,6 +435,15 @@ def _best_order(ids: tuple[int, ...], toughness: float, gap: int, rage: bool = F
     table = abilities()
     relics = frozenset({"Persistent Rage"}) if rage else frozenset()
     order, _ = min((_climb(seed, toughness, gap, relics) for seed in _seeds([table[i] for i in ids])), key=lambda r: r[1])
+    if len(order) > AUTO_SLOTS:
+        # The slots past the twelfth aren't the game's to fill. Two ways down to twelve, the better kept: the top
+        # twelve as ordered, or dropping whichever ability is missed least, one at a time.
+        cut = _climb(list(order[:AUTO_SLOTS]), toughness, gap, relics)
+        rest = list(order)
+        while len(rest) > AUTO_SLOTS:
+            rest = min(([a for a in rest if a is not out] for out in rest),
+                       key=lambda bar: simulate(tuple(bar), toughness, gap, TUNE_TICKS, None, relics))
+        order, _ = min(cut, _climb(rest, toughness, gap, relics), key=lambda r: r[1])
     index = {id(a): i for i, a in enumerate(table)}
     return tuple(index[id(a)] for a in order)
 
