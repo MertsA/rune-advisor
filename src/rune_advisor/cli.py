@@ -1268,6 +1268,53 @@ if __name__ == "__main__":
     app()
 
 
+@app.command("slayer")
+def slayer_cmd(player: str, master: str = typer.Option(None, help="List this master's assignments for you"),
+               plugin: bool = True, beta: bool = BETA_OPT, plugin_only: bool = PLUGIN_ONLY_OPT,
+               snapshot: Path = SNAPSHOT_OPT, f2p: bool = F2P_OPT, group: list[str] = GROUP_OPT):
+    """Slayer by master: the xp and Slayer points an hour each master's assignments pay you, the streak that pays
+    the most points, what to block, and the task in hand (mechanics/slayer.py)."""
+    from .mechanics import slayer
+
+    ctx = _ctx(player, plugin, beta, plugin_only, snapshot, f2p, group)
+    mdl = slayer.model(ctx.player)
+    if now := mdl.current():
+        left = f", ~{now[2] * 60:.0f} min" if now[2] is not None else ""
+        console.print(f"In hand: {now[1]:,} {now[0]} left{left}. Slayer xp only comes from finishing it "
+                      "(or a contract, or a Soul Reaper task).", highlight=False)
+    rated = mdl.masters()
+    if not rated:
+        raise typer.Exit("no Slayer Master the model covers will assign you tasks")
+    table = Table("Master", "Slayer xp /h", "Points /h", "Points a task", "Minutes a task", "Assignments", "Block")
+    for r in rated:
+        table.add_row(r.master, f"{r.xp_per_hour:,.0f}", f"{r.points_per_hour:,.0f}", f"{r.points:g}",
+                      f"{r.task_hours * 60:.0f}", str(len(r.tasks)), ", ".join(r.blocked) or "-")
+    console.print(table)
+    if plan := mdl.streak_plan():
+        fast, tenth, points, xp = plan
+        how = (f"stay with {fast.master}" if fast is tenth
+               else f"nine tasks in ten from {fast.master}, every tenth (x5, x15 on the 50th) from {tenth.master}")
+        console.print(f"Most Slayer points: {how}: ~{points:,.0f} points and ~{xp:,.0f} Slayer xp an hour.", highlight=False)
+    best = max(rated, key=lambda r: r.xp_per_hour)
+    console.print(f"Most Slayer xp: {best.master}, ~{best.xp_per_hour:,.0f} xp and ~{best.points_per_hour:,.0f} points an hour.",
+                  highlight=False)
+    console.print(f"[dim]Blocks are a suggestion for your {mdl.block_slots()} slots (your own list isn't exported); "
+                  f"{slayer.TASK_OVERHEAD_HOURS * 60:.0f} min a task assumed for getting it and getting there; preferring, "
+                  "cancelling, contracts and reaper tasks aren't modelled.[/dim]", highlight=False)
+    if master:
+        r = next((x for x in rated if x.master.lower() == master.lower()), None)
+        if r is None:
+            raise typer.Exit(f"{master} isn't a master you can use ({', '.join(x.master for x in rated)})")
+        tasks = Table("Chance", "Amount", "Assignment", "Fought at", "Kills /h", "Slayer xp /h", "Minutes", "Sustained")
+        for chance, amount, t in sorted(r.tasks, key=lambda x: -x[2].xp_per_hour):
+            tasks.add_row(f"{chance:.1%}", f"{amount:.0f}", t.task, f"{t.monster} ({t.style})", f"{t.kills_per_hour:,.0f}",
+                          f"{t.xp_per_hour:,.0f}", f"{amount / t.kills_per_hour * 60:.0f}",
+                          "-" if t.sustained is None else "yes" if t.sustained else "no")
+        console.print(tasks)
+        if r.unrated:
+            console.print(f"[dim]no rate for (left out): {', '.join(r.unrated)}[/dim]", highlight=False)
+
+
 @app.command("sustain")
 def sustain_cmd(player: str, monster: str, hours: float = typer.Option(1.0, help="Hours of kills to supply"),
                 plugin: bool = True, beta: bool = BETA_OPT, plugin_only: bool = PLUGIN_ONLY_OPT,
