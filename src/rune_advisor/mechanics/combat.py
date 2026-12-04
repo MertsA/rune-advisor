@@ -244,6 +244,8 @@ class Buff:
     drain: float = 0.0  # prayer points a second
     doses: float = 0.0  # potion doses an hour
     poison: float = 0.0  # a weapon poison: the share of ability damage each poison hit deals
+    accuracy: float = 1.0  # an accuracy multiplier (a Slayer helmet on task)
+    head: object = None  # a gear.Item that has to be worn on the head for it (a Slayer helmet not on the stand)
 
     def boost(self, skill: str) -> int:
         return dict(self.levels).get(skill, 0)
@@ -347,10 +349,46 @@ def weapon_poison(player: PlayerState, monster: dict | None = None) -> Buff | No
     return None
 
 
-def buffs(player: PlayerState, style: str, monster: dict | None = None) -> list[Buff]:
+# Slayer helmets against the current assignment (each tier's wiki page): (name starts with, damage, accuracy), the
+# best first. The plain helmet and its parts work for one style; the full helmet and better for melee, ranged and
+# magic on the wiki's wording, and ASSUMED for Necromancy too. A helmet on the base camp's stand works unworn.
+SLAYER_HELMETS = (("Corrupted slayer helmet", 0.095, 0.145, None), ("Mighty slayer helmet", 0.09, 0.14, None),
+                  ("Strong slayer helmet", 0.085, 0.135, None), ("Reinforced slayer helmet", 0.08, 0.13, None),
+                  ("Full slayer helmet", 0.075, 0.125, None), ("Slayer helmet", 0.075, 0.125, "melee"),
+                  ("Black mask", 0.075, 0.125, "melee"), ("Hexcrest", 0.075, 0.125, "magic"),
+                  ("Focus sight", 0.075, 0.125, "ranged"))
+HELMET_STAND = "SLAYER_HELMET_STAND"
+
+
+def slayer_helmet(player: PlayerState, style: str) -> Buff | None:
+    """The best Slayer helmet the player has for a style, as a Buff for kills on assignment: off the stand when it
+    is there, else worn in place of the usual headgear (`Buff.head`)."""
+    from ..gear import _item
+
+    stand = player.inventories.get(HELMET_STAND) or {}
+    for prefix, damage, accuracy, only in SLAYER_HELMETS:
+        if only not in (None, style):
+            continue
+        for held, where in ((stand, "on the stand"), (player.holdings, "worn")):
+            name = next((n for n, c in held.items() if c and n.startswith(prefix)), None)
+            if name is None:
+                continue
+            item = None if held is stand else _item(name)
+            if held is not stand and (item is None or any(player.level(k) < v for k, v in item.reqs.items())):
+                continue
+            return Buff((f"{name} ({where}, on assignment)",), 1 + damage, accuracy=1 + accuracy, head=item)
+    return None
+
+
+def buffs(player: PlayerState, style: str, monster: dict | None = None, on_task: bool = False) -> list[Buff]:
     """Every way to fight in a style: nothing, the damage prayer, the potion, both, each with and without a weapon
     poison. The caller keeps the one that pays once the prayer points and backpack slots it takes are counted
-    (sustain.upkeep)."""
+    (sustain.upkeep). `on_task`: the kills are a Slayer assignment's, so each way is also tried with the player's
+    Slayer helmet."""
+    if on_task and (helmet := slayer_helmet(player, style)):
+        plain = buffs(player, style, monster)
+        return plain + [dataclasses.replace(b, using=b.using + helmet.using, damage=b.damage * helmet.damage,
+                                            accuracy=helmet.accuracy, head=helmet.head) for b in plain]
     out = [NO_BUFF]
     prayer, potion = damage_prayer(player, style), combat_potion(player, style)
     out += [b for b in (prayer, potion) if b]
@@ -440,7 +478,7 @@ def loadout_dps(player: PlayerState, loadout, monster: dict | None = None, buff:
     ad, acc = loadout_stats(player, loadout, buff)
     damage, accuracy, hit = target_bonus(loadout, monster, player)
     form, conduit = weapon_form(loadout)
-    return dps(ad * damage * buff.damage, acc * accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE,
+    return dps(ad * damage * buff.damage, acc * accuracy * buff.accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE,
                loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit, relic_options(player), hit,
                weapon_attack(loadout)) + ad * buff.poison * POISON_HITS_PER_SECOND
 
@@ -504,8 +542,15 @@ def fitted_loadout(player: PlayerState, style: str, monster: dict | None, extra=
     return out
 
 
+def with_head(loadout, buff: Buff):
+    """The loadout a buff is fought in: its own headgear (a worn Slayer helmet) in place of the usual."""
+    from ..gear import Loadout
+
+    return loadout if buff.head is None else Loadout(loadout.style, {**loadout.slots, buff.head.slot: buff.head})
+
+
 def fitted_dps(player: PlayerState, style: str, monster: dict | None, extra=(), buff: Buff = NO_BUFF) -> float:
-    return loadout_dps(player, fitted_loadout(player, style, monster, extra), monster, buff)
+    return loadout_dps(player, with_head(fitted_loadout(player, style, monster, extra), buff), monster, buff)
 
 
 def reference_dps(level: int, tier: int, monster: dict, style: str, damage: float = 1.0, hit_bonus: float = 0.0) -> float:
@@ -617,24 +662,24 @@ def spot_upkeep(player: PlayerState, name: str, m: dict, style: str, d: float, k
     from ..drops import tables
     from . import sustain
 
-    loadout = fitted_loadout(player, style, m)
+    loadout = with_head(fitted_loadout(player, style, m), buff)
     bones = [item for item, chance, *_ in tables()["sources"].get(name, [])
              if item in sustain.BONE_CLASS and isinstance(chance, (int, float)) and chance >= 0.99]
     # Healing abilities heal a share of the damage they deal: ability damage with the target's bonus and the hit chance.
     ad, acc = loadout_stats(player, loadout, buff)
     damage, accuracy, hit = target_bonus(loadout, m, player)
-    dealt = ad * damage * buff.damage * hit_chance(acc * accuracy, m, style, hit, weapon_attack(loadout))
+    dealt = ad * damage * buff.damage * hit_chance(acc * accuracy * buff.accuracy, m, style, hit, weapon_attack(loadout))
     return sustain.upkeep(player, m, d, kph, loadout.armour, bones, style, dealt, attackers=aoe, gap_seconds=overhead,
                           extra_drain=buff.drain, extra_doses=buff.doses, extra_using=buff.using, worn=loadout)
 
 
 def best_buffed(player: PlayerState, name: str, m: dict, style: str, overhead: float, aoe: float,
-                guide_kph: float | None = None):
+                guide_kph: float | None = None, on_task: bool = False):
     """(kills/h before upkeep, DPS, sustain.Upkeep or None, Buff) for the way of fighting `m` in `style` that kills
     most once upkeep is counted: a damage prayer and a potion are used where the kills they add outweigh the prayer
-    potions and backpack slots they take."""
+    potions and backpack slots they take. `on_task`: with the player's Slayer helmet (kills for an assignment)."""
     best = None
-    for buff in buffs(player, style, m):
+    for buff in buffs(player, style, m, on_task):
         d = fitted_dps(player, style, m, buff=buff)
         if d <= 0:
             continue
@@ -684,10 +729,11 @@ def method_rows(player: PlayerState) -> list[dict]:
         used = GUIDE_STYLE[skill] if skill in GUIDE_STYLE else best_style(player, m)[0]
         # Staying alive there (sustain.py): a spot the player doesn't out-heal loses time to bank trips. A damage
         # prayer and a potion are on where they pay for their own upkeep.
-        fought = best_buffed(player, src, m, used, overhead, aoe, guide_kph)
+        # Slayer xp only comes on assignment: those rows have the Slayer helmet's bonus.
+        fought = best_buffed(player, src, m, used, overhead, aoe, guide_kph, on_task=skill == "Slayer")
         if fought is None:
             continue
-        kph, _d, keep, _buff = fought
+        kph, _d, keep, buff = fought
         if keep is not None:
             kph *= keep.uptime
         how = f"~{aoe:.1f} targets per kill time (AoE, from the guide)" if aoe > 1 else \
@@ -697,7 +743,8 @@ def method_rows(player: PlayerState) -> list[dict]:
                         assumptions=[how, "your Revolution bar simulated ability by ability; "
                                           "guide gear = " + (g_row.get("guide_gear")
                                                              or f"tier {min(g_row['level_min'], REF_MAX_TIER)}"),
-                                     *([keep.describe()] if keep is not None else [])],
+                                     *([keep.describe()] if keep is not None else []),
+                                     *(u for u in buff.using if "on assignment" in u)],
                         sustained=keep.sustainable if keep is not None else None,
                         activity=g_row["method"], kills_per_hour=kph,
                         # A best-case guide figure (Slayer's per-task maxima) stays one when re-rated.

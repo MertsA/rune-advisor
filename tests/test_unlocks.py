@@ -311,3 +311,21 @@ def test_a_vampyre_is_only_harmed_by_blisterwood_or_the_sunspear():
     p = _player(bank={"Noxious scythe": 1, "Sunspear (melee)": 1}, Attack=90, Strength=90)
     assert combat.fitted_loadout(p, "melee", vyre).slots["2h weapon"].name == "Sunspear (melee)"
     assert combat.fitted_dps(_player(bank={"Noxious scythe": 1}, Attack=90, Strength=90), "melee", vyre) == 0
+
+
+def test_a_slayer_helmet_counts_on_assignment_from_the_stand_or_the_head():
+    from rune_advisor.mechanics import combat
+    from rune_advisor.models import PlayerState
+
+    p = PlayerState(name="PlayerOne")
+    assert combat.slayer_helmet(p, "melee") is None
+    p.inventories["SLAYER_HELMET_STAND"] = {"Reinforced slayer helmet (e)": 1}
+    stand = combat.slayer_helmet(p, "ranged")
+    assert stand.damage == pytest.approx(1.08) and stand.accuracy == pytest.approx(1.13) and stand.head is None
+    q = PlayerState(name="PlayerTwo")
+    q.inventories["BANK"] = {"Black mask": 1}
+    q.skills = {k: Skill(k, 50, 101_333) for k in ("Defence", "Strength", "Attack")}
+    assert combat.slayer_helmet(q, "magic") is None
+    worn = combat.slayer_helmet(q, "melee")
+    assert worn is not None and worn.head is not None and worn.damage == pytest.approx(1.075)
+    assert len(combat.buffs(p, "melee", on_task=True)) == 2 * len(combat.buffs(p, "melee"))
