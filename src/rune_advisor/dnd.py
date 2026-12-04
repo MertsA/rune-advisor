@@ -37,6 +37,9 @@ class Choice:
     skills: set[str] | None = None
     min_level: int = 1
     what: str = ""
+    # Xp per unit the choice gives up in one of the same skills (an effigy fills in place of urns): valued in
+    # whichever of them the player is training where it is worth least.
+    forgone: float = 0.0
 
 
 @dataclass
@@ -199,6 +202,13 @@ EFFIGIES_PER_SESSION = 10
 EFFIGY_CRAFT_XP = 2500.0
 EFFIGY_SKILLS = {"Crafting", "Smithing", "Runecraft", "Invention"}
 EFFIGY_LEVEL = 85
+# The lamp effigies (the wiki's effigy pages): made with Crafting / Runecrafting, filled by 60,000 xp in any of
+# their four skills, then cracked for a medium lamp in any one of the four. While one fills, urns don't: the
+# urns' 20% of that xp is given up. (Smithing and Invention make the same two families as bonus xp stars.)
+EFFIGY_FILL_XP = 60_000.0
+EFFIGY_URN_SHARE = 0.2
+EFFIGY_FAMILIES = {"Crafting": {"Cooking", "Fishing", "Mining", "Woodcutting"},
+                   "Runecraft": {"Divination", "Farming", "Hunter", "Runecraft"}}
 EMPTY_EFFIGIES = ("Volatile effigy (empty)", "Explosive effigy (empty)", "Erratic effigy (empty)", "Unstable effigy (empty)")
 
 
@@ -250,7 +260,8 @@ def rewards(p: PlayerState) -> list[Reward]:
                       assumptions=["~20 min for the week's 100 points"]))
     out.append(Reward("Skeletal Horror", "weekly", minutes=6,
                       xp={"Slayer": SKELETAL_SLAYER(lvl("Slayer")), "Prayer": SKELETAL_PRAYER(lvl("Prayer"))},
-                      notes=["also an elite (1/12 master) clue scroll", "needs both wish lists (Rag and Bone Man II, Fur 'n Seek)"]))
+                      notes=["also a guaranteed elite clue scroll (1 in 12 a master after Pieces of Hate), not valued",
+                             "needs both wish lists (Rag and Bone Man II, Fur 'n Seek)"]))
     circus_xp: dict[str, float] = {}
     blocked = []
     mult = CIRCUS_FREEZER_MULT if quest_done(p, "Back to the Freezer") else 1.0
@@ -290,11 +301,19 @@ def rewards(p: PlayerState) -> list[Reward]:
     empties = sum(p.holdings.get(e, 0) for e in EMPTY_EFFIGIES)
     skills = {s for s in EFFIGY_SKILLS if lvl(s) >= EFFIGY_LEVEL}
     out.append(Reward("Effigy Incubator", "monthly", minutes=10,
-                      choice=[Choice(EFFIGIES_PER_SESSION, lambda l: EFFIGY_CRAFT_XP, skills=skills or None, min_level=EFFIGY_LEVEL,
-                                     what="crafting the effigies")] if skills else [],
-                      notes=["~10 effigies a session: 2,500 xp each in the crafting skill; each then needs 60,000 xp of its skills to crack into "
-                             "a medium effigy lamp or star (not valued: that xp is training you'd do anyway)"]
+                      choice=([Choice(EFFIGIES_PER_SESSION, lambda l: EFFIGY_CRAFT_XP, skills=skills or None, min_level=EFFIGY_LEVEL,
+                                      what="crafting the effigies")] if skills else [])
+                      + [Choice(EFFIGIES_PER_SESSION, lambda l: lamp_xp(l, "medium"), skills=family,
+                                what=f"the effigy lamps ({maker} effigies, filled while you train {' / '.join(sorted(family))})",
+                                forgone=EFFIGY_FILL_XP * EFFIGY_URN_SHARE)
+                         for maker, family in EFFIGY_FAMILIES.items() if lvl(maker) >= EFFIGY_LEVEL],
+                      notes=["~10 effigies a session: 2,500 xp each in the crafting skill. An effigy fills like an urn, from 60,000 xp "
+                             "trained in any of its four skills, and cracks into a medium lamp for any one of the four: train one, "
+                             "spend the lamp on another",
+                             "a filling effigy takes the place of urns (their 20% of that xp is taken off); xp from divine locations "
+                             "and D&Ds doesn't fill it; Smithing / Invention effigies give the same xp as bonus xp stars"]
                             + ([f"you already hold {empties} empty effigies waiting to be charged"] if empties else []),
                       blocked=([] if quest_done(p, "Sins of the Father") else ["Sins of the Father"]) + ([] if skills else ["85 in Crafting, Smithing, Runecrafting or Invention"]),
-                      assumptions=[f"{EFFIGIES_PER_SESSION} effigies a session"]))
+                      assumptions=[f"{EFFIGIES_PER_SESSION} effigies a session",
+                                   f"you train {EFFIGIES_PER_SESSION * EFFIGY_FILL_XP:,.0f} xp in the effigies' skills before the next session"]))
     return out

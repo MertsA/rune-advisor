@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from rune_advisor.cost import CostModel
-from rune_advisor.models import PlayerState, Quest, QuestStatus
+from rune_advisor.models import PlayerState, Quest, QuestStatus, Skill
 from rune_advisor.player import apply_activity_feed, apply_overrides, apply_plugin_snapshot
 from rune_advisor.recommend import Context, rank
 from rune_advisor.recommend.tracks import MilestoneTrack, QuestPointsTrack
@@ -5284,6 +5284,33 @@ def test_recurring_dnds_are_offered_only_when_they_pay(monkeypatch):
     cands = ALL_TRACKS["dnds"].candidates(Ctx())
     assert [c.title for c in cands] == ["Do Penguin Hide and Seek (weekly)"]
     assert cands[0].cost_hours == pytest.approx(0.33) and cands[0].value == 1.0
+    # The significant ones are listed even when the sums say no (the user: Skeletal Horror is worth it).
+    horror = Reward("Skeletal Horror", "weekly", 120, xp={"Slayer": 1000.0})
+    monkeypatch.setattr(dnd_tokens, "rewards", lambda p: [slow, horror])
+    cands = ALL_TRACKS["dnds"].candidates(Ctx())
+    assert [c.title for c in cands] == ["Do Skeletal Horror (weekly)"] and "listed anyway" in cands[0].why
+
+
+def test_effigy_lamps_are_spent_on_another_skill_than_the_one_that_filled_them():
+    from rune_advisor.dnd import Choice, Reward, rewards
+    from rune_advisor.recommend.tracks import dnd_tokens
+
+    p = PlayerState(name="PlayerOne", members=True)
+    for skill in ("Crafting", "Mining", "Woodcutting", "Cooking", "Fishing"):
+        p.skills[skill] = Skill(name=skill, level=90, xp=xp_for_level(90))
+    effigy = next(r for r in rewards(p) if r.dnd == "Effigy Incubator")
+    lamps = next(c for c in effigy.choice if c.forgone)
+    assert lamps.skills == {"Cooking", "Fishing", "Mining", "Woodcutting"} and lamps.forgone == 12_000
+
+    class V(dnd_tokens.Valuer):  # Woodcutting xp is worth 1 h per 100k, Mining 0.5 h, the others nothing
+        def __init__(self): self.p = p
+        def saved(self, skill, xp): return xp / 100_000 * {"Woodcutting": 1.0, "Mining": 0.5}.get(skill, 0.0)
+
+    v = V().value(Reward("Effigy Incubator", "monthly", 10, choice=[Choice(10, lambda l: 20_000.0, skills=lamps.skills, forgone=12_000)]))
+    assert v.hours == pytest.approx(2.0) and "Woodcutting" in v.lines[0]  # filled on a skill whose urn xp is worth nothing
+    p.skills = {s: p.skills[s] for s in ("Mining", "Woodcutting")}
+    v = V().value(Reward("Effigy Incubator", "monthly", 10, choice=[Choice(10, lambda l: 20_000.0, skills=lamps.skills, forgone=12_000)]))
+    assert v.hours == pytest.approx(2.0 - 0.6)  # filled on Mining: its urns' 120,000 xp given up
 
 
 def test_a_goal_that_waits_on_the_calendar_is_tagged_and_goes_first_in_a_session():

@@ -66,6 +66,12 @@ class Valuer:
     def saved(self, skill: str, xp: float) -> float:
         return min(xp, self.room(skill)) * self.rate(skill)
 
+    def _choice_hours(self, c) -> float:
+        p = self.p
+        return max((self.saved(s, c.units * c.xp(p.skills[s].level)) for s in p.skills
+                    if p.skills[s].level >= c.min_level and s not in PASSIVE_SKILLS and (c.skills is None or s in c.skills)),
+                   default=0.0)
+
     @property
     def needs(self) -> dict[str, str]:
         if self._needs is None:
@@ -79,7 +85,10 @@ class Valuer:
             h = self.saved(skill, xp)
             hours += h
             lines.append(f"{xp:,.0f} {skill} xp ({h * 60:.0f} min of work)" if h > 0 else f"{xp:,.0f} {skill} xp (nothing left to unlock)")
+        families = [c for c in r.choice if c.forgone]  # one session makes one kind of effigy: the better family counts
         for c in r.choice:
+            if c.forgone and len(families) > 1 and c is not max(families, key=self._choice_hours):
+                continue
             options = [s for s in p.skills if p.skills[s].level >= c.min_level and s not in PASSIVE_SKILLS
                        and (c.skills is None or s in c.skills)]
             if not options:
@@ -90,6 +99,13 @@ class Valuer:
             xp = c.units * c.xp(p.skills[best].level)
             lines.append(f"{c.what}: {xp:,.0f} {best} xp ({scored[best] * 60:.0f} min of work)" if scored[best] > 0
                          else f"{c.what}: {xp:,.0f} xp, no skill with an unlock left")
+            if c.forgone and scored[best] > 0:
+                # What the urns would have paid: in the skill among these where that xp is worth least (a skill
+                # with nothing left to unlock costs nothing to fill in, the user's own use: fill on Mining).
+                lost = min(self.saved(s, c.units * c.forgone) for s in options)
+                hours -= min(lost, scored[best])
+                if lost > 0:
+                    lines.append(f"less the urn xp given up while they fill ({min(lost, scored[best]) * 60:.0f} min of work)")
         for item, qty in r.items.items():
             if item in self.needs and (g := self.ctx.gatherer.complete_source(item)):
                 h = qty * self.ctx.gatherer.net_cost(g)
@@ -270,6 +286,9 @@ EVERY = {"daily": "every day", "weekly": "every week (resets Wednesday)", "month
 PER_WEEK = {"daily": 7.0, "weekly": 1.0, "monthly": 12 / 52}
 
 
+ALWAYS_LISTED = {"Tears of Guthix", "Skeletal Horror", "Wisps of the Grove", "Effigy Incubator"}
+
+
 class _Dnds:
     """The Distractions & Diversions worth turning up for now the reset tokens are gone (2026-11-23): each one's
     reset valued as the tokens were (Valuer), offered when it saves more of the player's planned work than it
@@ -285,7 +304,9 @@ class _Dnds:
         out = []
         for r in rewards(ctx.player):
             v = valuer.value(r)
-            if v.net <= 0 or r.blocked:
+            # The significant ones are listed whatever the sums say (the user, 2026-12-03): their worth isn't all
+            # in what the planner models (Skeletal Horror's clue).
+            if r.blocked or (v.net <= 0 and r.dnd not in ALWAYS_LISTED):
                 continue
             weekly = v.net * PER_WEEK[r.cadence]
             details = [*v.lines, f"comes round {EVERY[r.cadence]}: ~{weekly:.1f}h a week net when never missed",
@@ -298,7 +319,8 @@ class _Dnds:
             out.append(Candidate(
                 track=self.name, title=f"Do {r.dnd} ({r.cadence})", value=round(v.hours, 2), unit="h saved",
                 cost_hours=round(r.minutes / 60, 2), uncertain=True, details=details,
-                why=f"~{v.hours * 60:.0f} min of your plans' work for ~{r.minutes:.0f} min, {EVERY[r.cadence]}",
+                why=f"~{v.hours * 60:.0f} min of your plans' work for ~{r.minutes:.0f} min, {EVERY[r.cadence]}"
+                    + ("" if v.net > 0 else " (listed anyway: one of the D&Ds worth keeping up)"),
                 needs=[f"{r.dnd} (~{r.minutes:.0f} min)"], unknowns=unknowns, skills=set(r.xp)))
         skipped = [n for c in CADENCES for n in data.get("not_valued", {}) if n in data["dnds"].get(c, [])]
         if out and skipped:
