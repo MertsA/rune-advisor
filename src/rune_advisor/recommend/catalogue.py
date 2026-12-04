@@ -322,6 +322,11 @@ TOOL_BELT = {"Pestle and mortar", "Hammer", "Tinderbox", "Knife", "Chisel", "Saw
              "Bucket", "Rope", "Feather"}
 
 
+# A facility that only works once an achievement is done: the Uzer clay golem enhances an ancient staff for
+# players with the Elite Desert set (the wiki's Enhanced ancient staff page). A hand list; the recipe data has no such field.
+FACILITY_ACHIEVEMENTS = {"Clay golem": "Desert Set Tasks - Elite"}
+
+
 def _usable(recipe: dict, player: PlayerState, levels: bool = True) -> bool:
     """Can the player use this recipe: members, tools, other skills' levels (unless `levels` is False:
     the gatherer costs those as unlocks) and quests. The recipe's own level is the caller's check."""
@@ -333,6 +338,9 @@ def _usable(recipe: dict, player: PlayerState, levels: bool = True) -> bool:
             t in player.holdings or t in TOOL_BELT for t in recipe["tools"]):
         return False
     if levels and any(player.level(s) < lvl for s, lvl in recipe["other_skills"]):
+        return False
+    if (name := FACILITY_ACHIEVEMENTS.get(recipe.get("facility") or "")) and \
+            (got := player.achievements.get(name)) is not None and not got.completed:
         return False
     # Unknown quest titles (renamed pages, miniquests) don't block a recipe.
     return all(q not in player.quests or player.quests[q].done for q in recipe["quests"])

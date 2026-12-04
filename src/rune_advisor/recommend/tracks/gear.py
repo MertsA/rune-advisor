@@ -187,6 +187,15 @@ STYLE_SKILLS = {"melee": ("Attack", "Strength", "Defence"), "ranged": ("Ranged",
                 "necromancy": ("Necromancy",)}
 
 
+def gain_words(player, gain: float, style: str, what: str = "", over: str = "", names=()) -> str:
+    """How an upgrade's gain reads: "+33% ranged damage", or for a weapon of a style the player holds none of "your
+    first ranged weapon" (a percentage over bare hands, +1,133%, says nothing; training plans for the style assume one)."""
+    if style in STYLES and not best_loadout(player, style).ability_damage and any(
+            (i := _item(n)) and i.cls == style and "weapon" in i.slot for n in names):
+        return f"your first {style} weapon"
+    return f"+{gain:.0%} {what or style + ' damage'}{over}"
+
+
 def upgrade_hours_saved(ctx: Context, style: str, gain: float, names: tuple[str, ...] | list[str] = ()) -> float:
     """Training hours a damage gain saves: kills come gain x faster, so the player's remaining training to
     99 in the style's skills takes 1/(1+gain) as long (the roadmap's upgrade score x planned combat hours).
@@ -340,10 +349,10 @@ def _crafted(ctx: Context) -> list[Candidate]:
         saved = upgrade_hours_saved(ctx, style, gain, [name])
         gross, hours = hours, max(MIN_REWARD_SHARE * hours, hours - saved)
         out.append(Candidate(
-            track="gear", title=f"craft {name} (+{gain:.0%} {style} damage)", value=round(100 * gain, 1), unit="% gain", score=time_saved(gain),
+            track="gear", title=f"craft {name} ({gain_words(p, gain, style, names=[name])})", value=round(100 * gain, 1), unit="% gain", score=time_saved(gain),
             cost_hours=round(hours, 2),
             details=[*lines, *(f"gather the other inputs: ~{gather_h:.1f}h" for _ in [0] if other), *plan.steps],
-            uncertain=bool(unknowns) or plan.uncertain, why=f"+{gain:.0%} {style} damage, " + ("crafted from drops" if drops else "made from gathered materials")
+            uncertain=bool(unknowns) or plan.uncertain, why=f"{gain_words(p, gain, style, names=[name])}, " + ("crafted from drops" if drops else "made from gathered materials")
             + (f"; faster kills save ~{saved:.1f}h of your remaining {style} training (cost {gross:.1f}h -> {hours:.1f}h)"
                if saved >= 0.05 else ""),
             skills=set(plan.skills), needs=plan.needs + [l.split(" (~")[0] for l in lines],
@@ -419,9 +428,9 @@ def _bought(ctx: Context) -> list[Candidate]:
         saved = upgrade_hours_saved(ctx, style, gain, [name])
         hours = max(MIN_REWARD_SHARE * gross, gross - saved)
         out.append(Candidate(
-            track="gear", title=f"buy {name} (+{gain:.0%} {style} damage)", value=round(100 * gain, 1), unit="% gain", score=time_saved(gain),
+            track="gear", title=f"buy {name} ({gain_words(ctx.player, gain, style, names=[name])})", value=round(100 * gain, 1), unit="% gain", score=time_saved(gain),
             cost_hours=round(hours, 2), details=[*g.steps, *unlocks.steps], uncertain=unlocks.uncertain,
-            why=f"+{gain:.0%} {style} damage over your best owned, from a shop"
+            why=f"{gain_words(ctx.player, gain, style, over=' over your best owned', names=[name])}, from a shop"
             + (f"; faster kills save ~{saved:.1f}h of your remaining {style} training (cost {gross:.1f}h -> {hours:.1f}h)"
                if saved >= 0.05 else ""),
             skills=set(unlocks.skills), needs=unlocks.needs, unknowns=unlocks.unknowns))
@@ -606,7 +615,8 @@ def _target_weapons(ctx: Context) -> list[Candidate]:
     return out
 
 
-_OFFER = re.compile(r"^(?:Farm .+? for|craft|buy) (.+) \(\+[\d,]+% (.+)\)$")
+_OFFER = re.compile(r"^(?:Farm .+? for|craft|buy) (.+) \((?:\+[\d,]+% (.+)|your first (\w+) weapon)\)$")
+SAME_HOURS = 0.1  # offers this close in hours are told apart by their gain alone
 
 
 def _competes(c: Candidate) -> tuple[str, frozenset[str]] | None:
@@ -619,19 +629,22 @@ def _competes(c: Candidate) -> tuple[str, frozenset[str]] | None:
     for name in m[1].split(", "):
         slot = (_item(name).slot if _item(name) else "") or name
         slots.add("hands" if "weapon" in slot or slot == "off-hand" else slot)
-    return m[2], frozenset(slots)
+    return m[2] or f"{m[3]} damage", frozenset(slots)
 
 
 def undominated(cands: list[Candidate]) -> list[Candidate]:
     """Offers left once each one beaten on both counts is gone: another for the same style, filling every slot it
-    fills, gives at least the gain for at most the hours (an iron javelin from hobgoblins next to a rune crossbow to make)."""
+    fills, gives at least the gain for at most the hours (an iron javelin from hobgoblins next to a rune crossbow to make).
+    A bigger gain also beats one within SAME_HOURS of it (a first weapon is offered a dozen ways, all minutes of
+    work), though a guessed cost never beats a modelled one that way; of offers equal on both counts the first is kept."""
     keys = [_competes(c) for c in cands]
     out = []
-    for c, k in zip(cands, keys):
+    for i, (c, k) in enumerate(zip(cands, keys)):
         beaten = k is not None and any(
             o is not c and ok is not None and ok[0] == k[0] and ok[1] >= k[1]
-            and o.value >= c.value and o.cost_hours <= c.cost_hours and (o.value, -o.cost_hours) != (c.value, -c.cost_hours)
-            for o, ok in zip(cands, keys))
+            and (o.value > c.value and o.cost_hours <= c.cost_hours + (SAME_HOURS if c.uncertain or not o.uncertain else 0)
+                 or o.value == c.value and (o.cost_hours < c.cost_hours or o.cost_hours == c.cost_hours and j < i))
+            for j, (o, ok) in enumerate(zip(cands, keys)))
         if not beaten:
             out.append(c)
     return out
@@ -693,7 +706,7 @@ class _Gear:
                 hours = max(MIN_REWARD_SHARE * gross, gross - saved - coin_hours)
                 pieces = ", ".join(sorted(names))
                 out.append(Candidate(
-                    track=self.name, title=f"Farm {src} for {pieces} (+{gain:.0%} {what})", value=round(100 * gain, 1), unit="% gain", score=time_saved(gain),
+                    track=self.name, title=f"Farm {src} for {pieces} ({gain_words(p, gain, target, what, names=names)})", value=round(100 * gain, 1), unit="% gain", score=time_saved(gain),
                     cost_hours=hours,
                     details=[f"~{kills:,.0f} kills for all {len(names)} ({' / '.join(f'1/{1 / items[n]:,.0f}' for n in sorted(names))}), {how}",
                              *unlocks.steps,
@@ -702,7 +715,7 @@ class _Gear:
                              *([f"loot: ~{gp * kills / 1e6:,.1f}m gp in coins and alchables (~{coin_hours:.1f}h of money making)"]
                                if coin_hours >= 0.05 else [])],
                     uncertain=group or unlocks.uncertain or "estimated" in how,
-                    why=f"+{gain:.0%} {what} over your best owned"
+                    why=gain_words(p, gain, target, what, " over your best owned", names)
                     + (f"; faster kills save ~{saved:.1f}h of your remaining {target} training (cost {gross:.1f}h -> {hours:.1f}h)"
                        if saved >= 0.05 else ""), skills=set(unlocks.skills),
                     needs=unlocks.needs + [f"~{kills:,.0f} kills of {src} (~{kills / kph:.1f}h)"],

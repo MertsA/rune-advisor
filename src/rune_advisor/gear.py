@@ -53,11 +53,27 @@ class Item:
     reach: int = 0  # attack range in tiles (a halberd's 2)
 
 
+_SKILL_CAPE = re.compile(r"^(.+?) (master cape|cape(?: \(t\))?|hood)$")
+
+
+def cape_level(name: str) -> dict[str, int]:
+    """A cape of accomplishment's requirement, which the wiki's equipment data leaves empty: 99 in its skill (120
+    for a master cape). A level 60 account was offered the Ranged master cape from the shop that sells it."""
+    from .player import SKILL_IDS
+    from .xp import SKILL_ALIASES
+
+    m = _SKILL_CAPE.match(name)
+    if not m or m[1] not in SKILL_IDS and m[1] not in SKILL_ALIASES:  # the wiki's names: Constitution, Runecrafting
+        return {}
+    return {SKILL_ALIASES.get(m[1], m[1]): 120 if m[2] == "master cape" else 99}
+
+
 def _item(name: str) -> Item | None:
     row = equipment()["items"].get(name)
     if row is None:
         return None
     slot, cls, tier, damage, accuracy, bonus, armour, _lp, reqs, attack, reach = row
+    reqs = reqs or cape_level(name)
     return Item(name, slot or "", cls, tier, damage, accuracy, bonus, armour, reqs, attack or "", reach or 0)
 
 

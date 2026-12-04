@@ -257,3 +257,33 @@ def test_a_style_with_no_weapon_is_rated_for_a_typical_one():
     assert min(r["xp_per_hour"] for r in rows) > 50_000
     chins = next(r for r in json.loads(datapkg.path("wiki_rates.json").read_text()) if r["method"] == "Abyss (red chinchompa)")
     assert chins["consumes"] == {"Red chinchompa": 1500}  # thrown ammunition is used up
+
+
+def test_first_weapons_capes_and_quest_monsters():
+    """Seen on a level 60 account with melee gear only: a dozen "+1,133% ranged damage" offers minutes apart, the
+    Ranged master cape from its shop, Tokkul from a quest's boss, an enhanced ancient staff with no Elite Desert set."""
+    from rune_advisor import drops
+    from rune_advisor.gear import _item, cape_level
+    from rune_advisor.recommend import gathering
+    from rune_advisor.recommend.base import Candidate
+    from rune_advisor.recommend.catalogue import FACILITY_ACHIEVEMENTS
+    from rune_advisor.recommend.tracks.gear import gain_words, undominated
+
+    p = _player(60)
+    assert gain_words(p, 11.3, "ranged", names=["Magic shortbow"]) == "your first ranged weapon"
+    assert gain_words(p, 0.13, "ranged", names=["Spined body"]) == "+13% ranged damage"
+    assert cape_level("Ranged master cape") == {"Ranged": 120} and cape_level("Runecrafting cape (t)") == {"Runecraft": 99}
+    assert cape_level("Obsidian cape") == {} and _item("Ranged master cape").reqs == {"Ranged": 120}
+    assert drops.cannot_farm("TokTz-Ket-Dill (monster)") and not drops.cannot_farm("TzHaar-Ket")
+    assert gathering.shop_quest("Eblis") == "Desert Treasure" and gathering.shop_quest("Oneiromancer") == "Lunar Diplomacy"
+    assert FACILITY_ACHIEVEMENTS["Clay golem"] == "Desert Set Tasks - Elite"
+
+    def offer(title, gain, hours, uncertain=False):
+        return Candidate(track="gear", title=title, value=gain, unit="% gain", cost_hours=hours, uncertain=uncertain)
+
+    knives = offer("Farm Throwing muspah for Dragon knife (your first ranged weapon)", 1749, 0.05, True)
+    darts = offer("Farm Iron dragon for Rune dart (your first ranged weapon)", 1224, 0.02, True)
+    rings = offer("craft Toktz-xil-ul (your first ranged weapon)", 1133, 0.0)
+    kept = undominated([knives, darts, rings])
+    assert knives in kept and darts not in kept  # minutes apart: the bigger gain
+    assert rings in kept  # a guessed cost doesn't beat a modelled one on a tolerance

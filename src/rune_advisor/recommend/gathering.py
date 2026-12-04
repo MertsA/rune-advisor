@@ -181,7 +181,7 @@ SHOP_QUESTS = [
     (r"^Culinaromancer's Chest$", "Recipe for Disaster"),
     (r"^Legends' Guild ", "Legends' Quest"),
     (r"^Happy Heroes' H'emporium$", "Heroes' Quest"),
-    (r"^Moon Clan ", "Lunar Diplomacy"),
+    (r"^Moon Clan |^Oneiromancer$", "Lunar Diplomacy"),
     (r"^Lletya ", "Mourning's End Part I"),
     (r"\(Prifddinas\)$", "Plague's End"),
     (r"^Miscellanian |^Etceteria Fish$|^Greengrocer of Miscellania$", "The Fremennik Trials"),
@@ -190,6 +190,12 @@ SHOP_QUESTS = [
     (r"^Dorgesh-Kaan ", "Death to the Dorgeshuun"),
     (r"Keldagrim", "The Giant Dwarf"),
     (r"^Port Phasmatys General Store$|^General Store \(Canifis\)$", "Priest in Peril"),
+    (r"^Eblis$", "Desert Treasure"),  # sells ancient staves once the quest is done
+    (r"^Fremennik (Fishmonger|Fur Trader)$|^Skulgrimen's Battle Gear$", "The Fremennik Trials"),
+    (r"^Obli's General Store$", "Shilo Village"),
+    (r"^Goods of Menaphos$", "The Jack of Spades"),
+    (r"^Hamab's Crafting Emporium$", "Monkey Madness"),
+    (r"^Harpoon Joe's House of 'Rum'$", "Cabin Fever"),
 ]
 
 

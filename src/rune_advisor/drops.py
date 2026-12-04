@@ -276,7 +276,12 @@ def _no_farming() -> frozenset[str]:
     by: dict[str, list] = {}
     for m in combat._monsters().values():
         by.setdefault(m["page"], []).append(m.get("restriction"))
-    return frozenset(page for page, where in by.items() if all(w in NO_FARMING for w in where))
+    # A quest's monster fought again in a minigame (the Dominion Tower's bosses: Damis, Chronozon, TokTz-Ket-Dill)
+    # drops nothing there: its table is the quest fight's. Before 2026-12-04 the minigame version made it a source
+    # at an assumed rate (1,000 Tokkul a TokTz-Ket-Dill kill).
+    return frozenset(page for page, where in by.items()
+                     if all(w in NO_FARMING for w in where)
+                     or "quest" in where and all(w in NO_FARMING or w == "minigame" for w in where))
 
 
 def cannot_farm(source: str) -> bool:
