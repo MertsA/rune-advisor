@@ -98,3 +98,88 @@ def test_prayer_guide_rows_use_up_bones_and_check_their_altar():
     assert altar["method"] in excluded and "Burying Bones" not in excluded
     p.achievements["Wilderness Set Tasks - Elite"] = Achievement("Wilderness Set Tasks - Elite", 0, True)
     assert altar["method"] not in {m for _, m, _ in CostModel.default(player=p).excluded}
+
+
+def test_a_boss_feat_wants_the_levels_its_fight_does():
+    """The game's tests for a boss feat say "do it". Its Combat subcategory names the boss, whose own levels are the
+    levels the fight is assumed to take; a boss or dungeon the tables give no levels for wants 80."""
+    from rune_advisor import drops
+    from rune_advisor.recommend import plans
+
+    p = _player(10)
+    assert drops.boss_named("Seiryu") == "Seiryu the Azure Serpent" and drops.boss_named("Giant Mole") == "Giant mole"
+    assert drops.fight_needs(p, "Giant Mole") == {"Attack": 65}
+    assert drops.fight_needs(p, "Elite Dungeon: Shadow Reef") == {"Attack": 80}  # no one boss: ASSUMED
+    assert drops.fight_needs(p, "Boss Pets") == {}
+    assert drops.fight_needs(_player(99), "Giant Mole") == {}
+
+    p.achievements = {"Mole Feat": Achievement("Mole Feat", 10, False, category="Combat / Giant Mole",
+                                               requirements=[{"kind": "varBit", "group": 0, "description": "Do it."}])}
+    ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
+    plan = plans.achievement_plan(ctx, "Mole Feat")
+    assert any(n.startswith("65 Attack") for n in plan.needs)
+    assert plan.hours >= plans.skill_plan(ctx, "Attack", 65).hours > 0
+
+
+def test_parts_of_an_achievement_share_what_they_need():
+    """A set of feats that each want the same level (or quest) pays for it once."""
+    from rune_advisor.recommend import plans
+
+    p = _player(10)
+    test = {"kind": "skill", "group": 0, "skills": ["Mining"], "totalLevels": 40}
+    p.achievements = {
+        "One": Achievement("One", 5, False, requirements=[dict(test)]),
+        "Two": Achievement("Two", 5, False, requirements=[dict(test, totalLevels=50)]),
+        "Both": Achievement("Both", 5, False, requirements=[
+            {"kind": "achievement", "group": 0, "achievement": "One"},
+            {"kind": "achievement", "group": 0, "achievement": "Two"}]),
+    }
+    ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
+    one, two = plans.achievement_plan(ctx, "One").hours, plans.achievement_plan(ctx, "Two").hours
+    assert 0 < one < two
+    assert plans.achievement_plan(ctx, "Both").hours == pytest.approx(two)  # Mining 50 covers Mining 40
+
+    paid = plans.Paid()
+    assert paid.level(ctx, "Mining", 40).hours == pytest.approx(one)
+    assert paid.level(ctx, "Mining", 50).hours == pytest.approx(two - one)
+    assert paid.level(ctx, "Mining", 45).hours == 0
+
+
+def test_invention_opens_with_its_three_skills_at_80():
+    from rune_advisor import invention
+    from rune_advisor.recommend import plans
+
+    names = ("Invention", "Crafting", "Divination", "Smithing")
+    p = PlayerState(name="PlayerOne", members=True, ironman=False)
+    p.skills = {s: Skill(s, 1 if s == "Invention" else 60, xp_at(s, 1 if s == "Invention" else 60)) for s in names}
+    assert not invention.unlocked(p)
+    ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
+    plan = plans.skill_plan(ctx, "Invention", 10)
+    assert {n.split(" (")[0] for n in plan.needs} == {"10 Invention", "80 Crafting", "80 Divination", "80 Smithing"}
+    for s in names[1:]:
+        p.skills[s] = Skill(s, 80, xp_at(s, 80))
+    assert invention.unlocked(p)
+    assert [n.split(" (")[0] for n in plans.skill_plan(ctx, "Invention", 10).needs] == ["10 Invention"]
+
+
+def test_dnds_wait_for_their_requirements():
+    from rune_advisor import dnd
+
+    blocked = {r.dnd: r.blocked for r in dnd.rewards(_player(10))}
+    assert blocked["Big Chinchompa"] == ["Hunter 78"]
+    assert not {r.dnd: r.blocked for r in dnd.rewards(_player(10, Hunter=80))}["Big Chinchompa"]
+
+
+def test_gear_worn_later_is_measured_against_gear_of_its_time():
+    """A weapon worn eighty levels from now does not replace today's iron sword: its gain is capped at what it adds
+    over a typical weapon ten tiers below it."""
+    from rune_advisor.gear import typical_damage
+    from rune_advisor.recommend.tracks import gear as gear_track
+
+    p = _player(10)
+    ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
+    name = "Drygore longsword"
+    saved_now = gear_track.upgrade_hours_saved(ctx, "melee", 20.0)
+    saved_later = gear_track.upgrade_hours_saved(ctx, "melee", 20.0, [name])
+    cap = typical_damage("melee", 90) / typical_damage("melee", 80) - 1
+    assert 0 < cap < 0.5 and 0 < saved_later < saved_now * 0.2
