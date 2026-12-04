@@ -5236,3 +5236,5 @@ def test_a_rare_spawn_is_rated_through_the_monster_that_spawns_it():
     assert drops.spawned_from("Soulgazer (elite)") == ("Soulgazer", pytest.approx(1 / 50))
     assert drops.spawned_from("Veil-ripper Ozharakha") == ("Soulgazer", pytest.approx(1 / 75_000))
     assert drops.spawned_from("Soulgazer") is None and drops.spawned_from("Abyssal demon (elite)")[1] == 1 / 1000
+    assert drops.spawned_from("Barry the Destroyer") == ("Rune dragon", pytest.approx(1 / 50 / 512))
+    assert drops.spawned_from("Slasher Demon") == ("Ripper Demon", 1 / 1000)

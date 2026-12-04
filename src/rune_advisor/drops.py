@@ -213,13 +213,21 @@ EXCLUDED_SOURCES = re.compile(r"Treasure Hunter|promotion|Christmas|Santa|Grotto
                               r"Choosedays|Frank's Free Chest", re.I)
 
 
-# Monsters that only appear in place of another: (the monster killed to make it appear, the chance a kill). An
-# elite soulgazer follows 1 in 50 soulgazer kills (1 in 10 with a seeker's charm, not assumed) and Veil-ripper
-# Ozharakha takes the place of 1 in 1,500 elites (their wiki pages; the user, 2026-12-03: the planner had read the
-# Veil-ripper's certain hexhunter bow as "kill this one monster"). Other "(elite)" monsters spawn the same way
-# (the Elite monsters page gives no chance): ASSUMED 1 in 1,000. The one an assignment guarantees isn't counted.
-SPAWNED_FROM = {"Veil-ripper Ozharakha": ("Soulgazer (elite)", 1 / 1500), "Soulgazer (elite)": ("Soulgazer", 1 / 50)}
-ELITE_SPAWN = 1 / 1000
+# Monsters that only appear in place of another: (the monster killed to make it appear, the chance a kill), from
+# the wiki's Elite monster page: normal elites 1 in 1,000 off task (1 in 500 on task); elite soulgazers, rune
+# dragons and edimmu 1 in 50 (soulgazers 1 in 10 with a seeker's charm, not assumed); Veil-ripper Ozharakha takes
+# the place of 1 in 1,500 elite soulgazers, Barry the Destroyer of 1 in 512 elite rune dragons. (The user,
+# 2026-12-03: the planner had read the Veil-ripper's certain hexhunter bow as "kill this one monster".) Not counted:
+# the one elite every Slayer assignment guarantees (no task state yet), the on-task rate, fellstalk incense, the
+# Fort's Guardhouse (2 / 4 / 6%), luck; the Cyclossus (needs a rune defender wielded; no chance given).
+ELITE_SPAWN, SPECIAL_ELITE_SPAWN = 1 / 1000, 1 / 50
+SPAWNED_FROM = {
+    "Soulgazer (elite)": ("Soulgazer", SPECIAL_ELITE_SPAWN), "Rune dragon (elite)": ("Rune dragon", SPECIAL_ELITE_SPAWN),
+    "Edimmu (elite)": ("Edimmu", SPECIAL_ELITE_SPAWN),
+    "Veil-ripper Ozharakha": ("Soulgazer (elite)", 1 / 1500), "Barry the Destroyer": ("Rune dragon (elite)", 1 / 512),
+    "Super Cow": ("Cow", ELITE_SPAWN), "Slasher Demon": ("Ripper Demon", ELITE_SPAWN),
+    "Sanguine Alpha": ("Sanguine werewolf", ELITE_SPAWN),
+}
 
 
 def spawned_from(source: str) -> tuple[str, float] | None:
