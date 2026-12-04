@@ -176,6 +176,8 @@ def catalogue() -> list[dict]:
             out += [r for r in json.loads(path.read_text())["recipes"]
                     if (r["output"], tuple(m for m, _ in r["materials"])) not in ONE_OFF_CONVERSIONS
                     and r.get("facility") not in SKIP_FACILITIES and not r.get("daemonheim")
+                    # The tag missed most of them (331 of 348): any Daemonheim facility is on a floor.
+                    and "(Dungeoneering)" not in (r.get("facility") or "")
                     and not one_time_build(r)]
     out = [{**r, "output": _alias(r["output"])} if _alias(r["output"]) != r["output"] else r for r in out]
     out = [_blueprint_ticks(r) if r["output"] in REPEATABLE_BLUEPRINTS else r for r in out]

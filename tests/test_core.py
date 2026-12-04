@@ -5228,3 +5228,11 @@ def test_gear_offers_beaten_on_gain_and_hours_for_the_same_slot_are_dropped():
     wanted = c("get Deathdealer hood (wanted)", 0, 5)
     kept = undominated([bow, javelin, better_later, body, sword, wanted])
     assert javelin not in kept and kept == [bow, better_later, body, sword, wanted]
+
+
+def test_a_rare_spawn_is_rated_through_the_monster_that_spawns_it():
+    from rune_advisor import drops
+
+    assert drops.spawned_from("Soulgazer (elite)") == ("Soulgazer", pytest.approx(1 / 50))
+    assert drops.spawned_from("Veil-ripper Ozharakha") == ("Soulgazer", pytest.approx(1 / 75_000))
+    assert drops.spawned_from("Soulgazer") is None and drops.spawned_from("Abyssal demon (elite)")[1] == 1 / 1000

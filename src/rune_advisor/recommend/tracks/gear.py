@@ -33,7 +33,7 @@ import dataclasses
 from itertools import combinations
 
 from ... import sim
-from ...drops import TASK_ONLY_DROPS, cannot_farm, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, BOSS_OVERHEAD_SECONDS
+from ...drops import TASK_ONLY_DROPS, cannot_farm, spawned_from, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, BOSS_OVERHEAD_SECONDS
 from ...gear import STYLES, _item, best_loadout, damage_score, equipment, owned_equipment
 from .. import gathering
 from ..base import HIGH_ALCH_SECONDS, Candidate, Context, drop_coins_per_kill
@@ -106,6 +106,9 @@ def _kill_rate(ctx: Context, monster: str) -> tuple[float, str, bool] | None:
     """(kills/h, how, group content?) for a drop source."""
     if cannot_farm(monster):
         return None
+    if (spawn := spawned_from(monster)) is not None:  # a rare spawn is never a boss to walk up to
+        est = estimated_kills_per_hour(ctx.player, monster, ctx.combat_style, levels=False)
+        return (est[0], f"~{est[0]:.3g} an hour (appears after 1 in {1 / spawn[1]:,.0f} {spawn[0]} kills)", False) if est else None
     boss = boss_kills_per_hour(ctx.player, monster)
     if boss:
         how = f"{boss.kills_per_hour:.0f} kills/h ({boss.guide.removeprefix('Money making guide/')}"

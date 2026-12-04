@@ -213,6 +213,27 @@ EXCLUDED_SOURCES = re.compile(r"Treasure Hunter|promotion|Christmas|Santa|Grotto
                               r"Choosedays|Frank's Free Chest", re.I)
 
 
+# Monsters that only appear in place of another: (the monster killed to make it appear, the chance a kill). An
+# elite soulgazer follows 1 in 50 soulgazer kills (1 in 10 with a seeker's charm, not assumed) and Veil-ripper
+# Ozharakha takes the place of 1 in 1,500 elites (their wiki pages; the user, 2026-12-03: the planner had read the
+# Veil-ripper's certain hexhunter bow as "kill this one monster"). Other "(elite)" monsters spawn the same way
+# (the Elite monsters page gives no chance): ASSUMED 1 in 1,000. The one an assignment guarantees isn't counted.
+SPAWNED_FROM = {"Veil-ripper Ozharakha": ("Soulgazer (elite)", 1 / 1500), "Soulgazer (elite)": ("Soulgazer", 1 / 50)}
+ELITE_SPAWN = 1 / 1000
+
+
+def spawned_from(source: str) -> tuple[str, float] | None:
+    """(the monster to kill, appearances a kill) for a monster that only spawns in another's place, the chain
+    followed down (the Veil-ripper: soulgazers, 1 in 75,000)."""
+    step = SPAWNED_FROM.get(source)
+    if step is None and source.endswith(" (elite)") and source[:-8] in tables()["monsters"]:
+        step = (source[:-8], ELITE_SPAWN)
+    if step is None:
+        return None
+    below = spawned_from(step[0])
+    return (below[0], below[1] * step[1]) if below else step
+
+
 NO_FARMING = ("quest", "removed", "limited", "familiar")
 
 
@@ -239,6 +260,9 @@ def assumed_rate(player: PlayerState, source: str, style: tuple[str, float],
     player lacks; levels=False rates it as if met: the caller costs `level_needs`)."""
     if EXCLUDED_SOURCES.search(source) or source in KEY_CHESTS or cannot_farm(source):
         return None
+    if (spawn := spawned_from(source)) is not None:  # as many an hour as its spawner's kills bring
+        base = estimated_kills_per_hour(player, spawn[0], style, levels) or assumed_rate(player, spawn[0], style, levels)
+        return (base[0] * spawn[1], base[1], 0.0, f"appears after 1 in {1 / spawn[1]:,.0f} {spawn[0]} kills") if base else None
     skill = style[0]
     if source.endswith(" (pickpocket)"):
         return None  # rated by the Thieving sim's rows, at the player's level
@@ -335,6 +359,9 @@ def estimated_kills_per_hour(player: PlayerState, monster: str, style: tuple[str
         return estimated_kills_per_hour(player, loot.group(1), style, levels) if loot.group(2) == "normal" else None
     if monster in WAVE_FINALES or cannot_farm(monster):
         return None
+    if (spawn := spawned_from(monster)) is not None:  # a rare spawn: its spawner's kills x the chance of it
+        base = estimated_kills_per_hour(player, spawn[0], style, levels)
+        return (base[0] * spawn[1], base[1], base[2]) if base else None
     m = tables()["monsters"].get(monster)
     if monster in bosses():
         if (guide := boss_kills_per_hour(player, monster)) is None:
