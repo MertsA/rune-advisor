@@ -95,6 +95,10 @@ def unlock_plan(ctx: Context, u: unlocks.Unlock) -> Plan:
         plan.add(achievement_plan(ctx, u.achievement))
     if u.buy:
         plan.add(purchase_plan(ctx, u))
+    if u.make:
+        g = ctx.gatherer.plan({item: 1 for item in u.make})
+        plan.add(Plan(hours=g.hours, steps=list(g.steps), needs=[f"{item} (~{g.hours:.1f}h)" for item in u.make],
+                      uncertain=bool(g.short), unknowns=[f"no source for {i}" for i in g.short]))
     return plan
 
 

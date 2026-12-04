@@ -44,6 +44,8 @@ class Unlock:
     belt_vars: tuple[str, ...] = ()  # tool belt vars that count as holding it
     affects: tuple[str, ...] = ()  # skills whose plans the planner's models change with it: measured by re-planning
     weight: float = 1.0  # x unlock_value_hours for the part no model covers; 0 when the models cover what it does
+    make: tuple[str, ...] = ()  # items got and used up for it (costed by the gatherer); had only when a var says so
+    holding: tuple[str, ...] = ()  # offered only to a player holding an item whose name starts with one of these
     after: str | None = None  # another unlock that comes first (offered only once that one is had)
     style: str | None = None  # only for players whose strongest combat style this is ("melee")
     notes: tuple[str, ...] = ()
@@ -84,6 +86,17 @@ UNLOCKS: tuple[Unlock, ...] = (
            "levels of accuracy, 300 prayer points a minute", quests=("The Temple at Senntisten",),
            levels={"Prayer": 95}, affects=COMBAT_SKILLS, weight=0.5,
            notes=("measured on training spots; the curses' drain on the enemy and boss kill rates aren't counted",)),
+    Unlock("spectral_lens", "Put an ensouled spectral lens on your Slayer helmet",
+           "Ensouled spectral lens: a full Slayer helmet or better gives its damage and accuracy on assignment to "
+           "Necromancy too, for good, on every full helmet you own (the lens drops from Profane Scabarites and is "
+           "ensouled by a ritual)",
+           levels={"Necromancy": 80}, make=("Ensouled spectral lens",),
+           belt_vars=("SLAYER_HELMET_NECROMANCY_ATTACHMENT_UNLOCKED",),
+           holding=("Full slayer helmet", "Reinforced slayer helmet", "Strong slayer helmet", "Mighty slayer helmet",
+                    "Corrupted slayer helmet"),
+           affects=("Slayer",), weight=0.0, style="necromancy",
+           notes=("measured on Slayer training; the lens drops more often on a Scabarite assignment, not counted; "
+                  "set spectral_lens = true under your boosts once it is on (the export doesn't say yet)",)),
     Unlock("antipoison_totem", "Buy the anti-poison totem",
            "Anti-poison totem: worn in the pocket slot, no monster's poison takes hold (Vorkath's and toxic pools "
            "excepted): no antipoison doses to carry or make",
@@ -166,7 +179,9 @@ def has(player: PlayerState, u: Unlock) -> bool | None:
     """Whether the player has the unlock; None when the export can't say (a quest it doesn't list)."""
     if _item_seen(player, u):
         return True
-    if u.buy:  # bought things are only had when seen (the bank, the tool belt)
+    if u.key == "spectral_lens" and profile_boost(player, "spectral_lens"):
+        return True
+    if u.buy or u.make:  # bought and made things are only had when seen (the bank, the tool belt, a var)
         return False
     if u.achievement:
         a = player.achievements.get(u.achievement)
@@ -175,6 +190,12 @@ def has(player: PlayerState, u: Unlock) -> bool | None:
         done = [_quest_done(player, q) for q in u.quests]
         return None if None in done else all(done)
     return all(player.level(s) >= lvl for s, lvl in u.levels.items())
+
+
+def profile_boost(player: PlayerState, key: str) -> bool:
+    from .mechanics import profile
+
+    return bool(profile.boosts(player).get(key))
 
 
 STYLE_SKILLS = {"melee": ("Attack", "Strength"), "ranged": ("Ranged",), "magic": ("Magic",), "necromancy": ("Necromancy",)}
@@ -191,7 +212,8 @@ def open_unlocks(player: PlayerState) -> list[Unlock]:
     state = {u.key: has(player, u) for u in UNLOCKS}
     style = strongest_style(player)
     return [u for u in UNLOCKS if state[u.key] is False and (u.after is None or state[u.after])
-            and u.style in (None, style)]
+            and u.style in (None, style)
+            and (not u.holding or any(n.startswith(u.holding) and c for n, c in player.holdings.items()))]
 
 
 def grant(player: PlayerState, u: Unlock) -> PlayerState:
