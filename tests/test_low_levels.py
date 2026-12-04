@@ -251,8 +251,6 @@ def test_a_style_with_no_weapon_is_rated_for_a_typical_one():
     p.skills.update({s: Skill(s, 60, xp_at(s, 60)) for s in ("Ranged", "Magic", "Necromancy")})
     rows = [r for r in combat.method_rows(p) if r["skill"] == "Ranged"]
     assert rows and all("ASSUMED" in r["assumptions"][0] for r in rows)
-    from rune_advisor.cost import typical_rate
-
-    assert min(typical_rate(r) for r in rows) > 50_000
+    assert min(r["xp_per_hour"] for r in rows) > 50_000
     chins = next(r for r in json.loads(datapkg.path("wiki_rates.json").read_text()) if r["method"] == "Abyss (red chinchompa)")
     assert chins["consumes"] == {"Red chinchompa": 1500}  # thrown ammunition is used up
