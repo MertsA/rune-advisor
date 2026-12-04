@@ -53,7 +53,7 @@ ACTIVITY = "Slayer assignments"
 # (Alanogard the Black and the Engorged lava strykewyrm count for "black dragons" and "lava strykewyrms").
 # Special Slayer contracts: {assignment: (the monster, combat book xp a kill, where)}; +20% Slayer xp. Markus's
 # are for kills inside the Slayer Tower, Erskine's (Edgeville) for kills in the Wilderness; one contract at a time.
-# Where both offer a monster, Erskine's book pays more (and a player killer can take the contract).
+# Where both offer a monster, Erskine's book pays more. (PvP in the Wilderness is opt-in: no risk to model.)
 TOWER, WILDERNESS = "the Slayer Tower (Markus)", "the Wilderness (Erskine)"
 CONTRACTS = {"Crawling hands": ("Crawling hand", 3.9, TOWER), "Banshees": ("Banshee", 19.0, TOWER),
              "Infernal mages": ("Infernal Mage", 20.0, TOWER), "Bloodveld": ("Bloodveld", 34.2, TOWER),
@@ -451,7 +451,7 @@ def method_rows(player: PlayerState) -> list[dict]:
         f"{TASK_OVERHEAD_HOURS * 60:.0f} min ASSUMED to get one and get there",
         *([f"block (ASSUMED done, {len(r.blocked)} of your {mdl.block_slots()} slots): {', '.join(r.blocked)}"] if r.blocked else []),
         *([f"with a special Slayer contract (+20% Slayer xp, ~{pick.book_xp_per_hour:,.0f} combat book xp an hour) "
-           f"on: {', '.join(contracts)}; a Wilderness one can be lost to a player killer"] if contracts else []),
+           f"on: {', '.join(contracts)}"] if contracts else []),
         "slowest: " + ", ".join(f"{t.task} at {t.monster} ({t.xp_per_hour:,.0f} xp/h)" for _, _, t in slowest),
         *([f"no rate for: {', '.join(r.unrated)} (left out)"] if r.unrated else [])]
     return [row("Slayer", pick.name, 1, None, pick.xp_per_hour, activity=ACTIVITY, whole_skill=True, assumptions=assumptions)]
