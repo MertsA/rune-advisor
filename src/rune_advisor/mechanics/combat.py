@@ -708,11 +708,15 @@ GUIDE_STYLE = {"Attack": "melee", "Strength": "melee", "Defence": "melee", "Mele
                "Magic": "magic", "Necromancy": "necromancy"}
 
 
+GUIDE_GEAR_BONUS = 1.5  # what a weapon a guide's rate is quoted for adds on its target (Havensilver: +50% damage)
+
+
 def method_rows(player: PlayerState) -> list[dict]:
     """Combat and Slayer training spots the guides name, re-rated for the player's gear: the guide sets
     the spot and (through its kill rate) the overhead per kill; the kill time is the player's."""
     from ..cost import _load_wiki_rates, typical_rate, usable_wiki_rows
     from ..drops import tables
+    from ..gear import STYLES, best_loadout, typical_damage
 
     monsters = tables()["monsters"]
     rows = []
@@ -740,6 +744,23 @@ def method_rows(player: PlayerState) -> list[dict]:
         # A combat skill's row is fought in that skill's style, with the player's best loadout for it: the xp is
         # that style's, however much stronger another of the player's styles is. Slayer xp comes in any style.
         used = GUIDE_STYLE[skill] if skill in GUIDE_STYLE else best_style(player, m)[0]
+        if skill != "Slayer" and not best_loadout(player, used).ability_damage:
+            # No weapon of the style in the bank. A plan to train the style takes getting one as read (the gear track
+            # offers it): the spot is rated at the guide's figure x what a typical weapon of the player's level deals
+            # against the guide's gear, ASSUMED, not for bare hands (a level 60 account with a warhammer and no bow
+            # was 2,267 h from 99 Ranged at 5,000 xp an hour).
+            level = min(99, player.level(STYLES[used]))
+            guide_tier = min(REF_MAX_TIER, max(g_row["level_min"], level))
+            share = min(1.0, typical_damage(used, level) / typical_damage(used, guide_tier))
+            if g_row.get("guide_gear"):
+                share /= GUIDE_GEAR_BONUS
+            rows.append(row(skill, g_row["method"], g_row["level_min"], g_row.get("level_max"), rate * share,
+                            requirements=g_row.get("requirements", ""), drop_sources=g_row.get("drop_sources"),
+                            assumptions=[f"you hold no {used} weapon: a typical tier {level} one ASSUMED, the guide's "
+                                         f"rate x {share:.2f}"],
+                            activity=g_row["method"], kills_per_hour=guide_kph * share,
+                            figure=g_row.get("figure", "typical")))
+            continue
         # Staying alive there (sustain.py): a spot the player doesn't out-heal loses time to bank trips. A damage
         # prayer and a potion are on where they pay for their own upkeep.
         # Slayer xp only comes on assignment: those rows have the Slayer helmet's bonus.

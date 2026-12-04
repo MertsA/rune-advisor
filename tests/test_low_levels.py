@@ -240,3 +240,19 @@ def test_the_nameless_quest_is_no_requirement():
     req = requirements.parse("Access to the Abyss; 88 Slayer", {"", "Lost City"})
     assert req.quests == [] and req.skills == {"Slayer": 88}
     assert requirements.parse("Lost City; 88 Slayer", {"", "Lost City"}).quests == ["Lost City"]
+
+
+def test_a_style_with_no_weapon_is_rated_for_a_typical_one():
+    """A guide's combat spot is re-rated for the player's gear; with no weapon of the style in the bank that was
+    bare hands (5,000 xp an hour). The plan takes getting a weapon as read: a typical one of the player's level."""
+    from rune_advisor.mechanics import combat
+
+    p = _player(60, Ranged=60, Magic=60, Necromancy=60)
+    p.skills.update({s: Skill(s, 60, xp_at(s, 60)) for s in ("Ranged", "Magic", "Necromancy")})
+    rows = [r for r in combat.method_rows(p) if r["skill"] == "Ranged"]
+    assert rows and all("ASSUMED" in r["assumptions"][0] for r in rows)
+    from rune_advisor.cost import typical_rate
+
+    assert min(typical_rate(r) for r in rows) > 50_000
+    chins = next(r for r in json.loads(datapkg.path("wiki_rates.json").read_text()) if r["method"] == "Abyss (red chinchompa)")
+    assert chins["consumes"] == {"Red chinchompa": 1500}  # thrown ammunition is used up
