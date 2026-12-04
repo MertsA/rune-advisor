@@ -644,6 +644,15 @@ class Context:
             per_xp = hours / (xp + same_skill)
             if best is None or per_xp < best[0]:
                 best = (per_xp, run)
+        # A method that uses nothing up (the guide says no supplies are bought: Het's Oasis flowers) beats a run
+        # whose supplies take longer to gather than the slower rate costs. Before 2026-12-04 a recipe method always
+        # won: Farming 60 to 99 was limpwurt runs on 27,876 seeds from 1,306 h of skeletal hands.
+        free = [m for m in methods if not m.get("recipe") and m.get("bought_supplies") is False
+                and not m.get("consumes") and typical_rate(m) > 0]
+        if free:
+            m = max(free, key=typical_rate)
+            if best is None or 1 / typical_rate(m) < best[0]:
+                return MaterialRun(method=m["method"], output="", actions=0, produced=0, rate=typical_rate(m))
         return best[1] if best and best[0] < float("inf") else None
 
     def _shortfall_hours(self, method: dict, shortfall: dict[str, int], play_hours: float = 0.0) -> float:

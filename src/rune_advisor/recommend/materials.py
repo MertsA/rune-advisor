@@ -47,6 +47,9 @@ class MaterialRun:
                  for member, name, n in self.transfers]
         uses = ", ".join(f"{need:,} {name} (have {have:,})" for name, need, have in self.needs)
         band = f"from level {self.from_level}, " if self.from_level else ""
+        if not self.needs and not self.actions:  # a method that uses nothing up (Context._cheapest_to_gather)
+            steps.append(f"{band}{self.method} (~{self.rate:,.0f} xp/h, nothing used up)")
+            return steps
         steps.append(f"{band}{self.method}: make {self.produced:,} {self.output}, using {uses}")
         if self.shortfall:
             steps.append("still need " + ", ".join(f"{n:,} {name}" for name, n in self.shortfall.items())

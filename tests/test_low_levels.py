@@ -214,3 +214,19 @@ def test_a_daily_search_and_a_clue_chest_are_not_hourly_sources():
 
     assert drops.source_kind("Mermaid's purse") == "other"  # searched once a day, not 60 an hour
     assert drops.EXCLUDED_SOURCES.search("Triskelion Treasures")
+
+
+def test_a_method_that_uses_nothing_up_beats_a_run_that_costs_more_to_supply():
+    """An ironman's band took a recipe method whenever one existed, whatever its supplies cost to gather. A guide
+    method that buys no supplies competes at its own rate."""
+    from rune_advisor.recommend.materials import MaterialRun
+
+    p = _player(60)
+    ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
+    free = {"skill": "Farming", "method": "Picking flowers", "level_min": 1, "level_max": None,
+            "xp_per_hour_low": 50_000, "xp_per_hour_high": None, "bought_supplies": False}
+    unknown = dict(free, method="Something unmodelled", bought_supplies=None, xp_per_hour_low=900_000)
+    run = ctx._cheapest_to_gather([unknown, free], 100_000, {}, None)
+    assert isinstance(run, MaterialRun) and run.method == "Picking flowers" and run.covered
+    assert run.describe() == ["Picking flowers (~50,000 xp/h, nothing used up)"]
+    assert ctx._cheapest_to_gather([unknown], 100_000, {}, None) is None
