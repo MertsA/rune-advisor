@@ -135,6 +135,7 @@ class Candidate:
     # Hours actually spent playing. `cost_hours` is net of the xp the goal earns (lamps, quest rewards:
     # Plan.net_hours), which is right for ranking but not for filling a session: the lamp comes after.
     play_hours: float | None = None
+    calendar_hours: float = 0.0  # real time it waits on beside the play (Plan.calendar_hours)
 
     @property
     def efficiency(self) -> float:

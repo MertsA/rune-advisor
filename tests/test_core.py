@@ -5283,3 +5283,20 @@ def test_recurring_dnds_are_offered_only_when_they_pay(monkeypatch):
     cands = ALL_TRACKS["dnds"].candidates(Ctx())
     assert [c.title for c in cands] == ["Do Penguin Hide and Seek (weekly)"]
     assert cands[0].cost_hours == pytest.approx(0.33) and cands[0].value == 1.0
+
+
+def test_a_goal_that_waits_on_the_calendar_is_tagged_and_goes_first_in_a_session():
+    from rune_advisor.recommend import guide, picker
+    from rune_advisor.recommend.base import Candidate
+    from rune_advisor.recommend.plans import Plan
+
+    plan = Plan(hours=1.0, calendar_hours=24.0)
+    plan.add(Plan(hours=2.0, calendar_hours=24 * 14.0))
+    assert plan.calendar_hours == 24 * 14.0 and plan.guide_fields()["calendar_hours"] == 24 * 14.0
+    slow = guide.entry(Candidate("milestones", "99 Herblore", 1, 3.0, calendar_hours=24 * 14.0))
+    quick = guide.entry(Candidate("quest_points", "Cook's Assistant", 1, 0.5))
+    played = guide.entry(Candidate("milestones", "99 Mining", 1, 30.0, calendar_hours=24 * 5.0))  # 10 days of play
+    assert "start-early" in slow.tags and slow.wait_days == pytest.approx(13.0)
+    assert "start-early" not in quick.tags and "start-early" not in played.tags and played.wait_days == 0
+    picks = picker.pick({"quest_points": [quick], "milestones": [slow]}, 5.0)
+    assert [p.entry.headline for p in picks] == ["99 Herblore", "Cook's Assistant"]

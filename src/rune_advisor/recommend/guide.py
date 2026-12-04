@@ -37,10 +37,20 @@ class GuideEntry:
     steps: list[str] = field(default_factory=list)
     # Time at the keyboard; `hours` is the ranking cost, net of earned xp (0: the same as hours).
     play_hours: float = 0.0
+    calendar_hours: float = 0.0  # real time the goal waits on (growth, weekly stock or caps), beside its play
 
     @property
     def time_to_play(self) -> float:
         return self.play_hours or self.hours
+
+    @property
+    def wait_days(self) -> float:
+        """Days the goal's waiting outlasts its own play (at PLAY_HOURS_PER_DAY): the clock worth starting early.
+        The user's rule (2026-12-03): play intensity already turns hours into days, so a goal bound by the
+        calendar is put first and its wait runs under everything else."""
+        from .gathering import PLAY_HOURS_PER_DAY
+
+        return max(0.0, self.calendar_hours / 24 - self.time_to_play / PLAY_HOURS_PER_DAY)
 
 
 def afk_skills(ctx) -> set[str]:
@@ -57,6 +67,9 @@ def afk_skills(ctx) -> set[str]:
     return out
 
 
+START_EARLY_DAYS = 1.0  # a wait this much longer than the play is worth starting before other goals
+
+
 def tags_of(c: Candidate, afk: set[str] | None = None, halved: set[str] | None = None) -> set[str]:
     tags = set(TRACK_TAGS.get(c.track, set()))
     if afk is not None and c.skills and c.skills <= afk:
@@ -71,6 +84,8 @@ def tags_of(c: Candidate, afk: set[str] | None = None, halved: set[str] | None =
         tags.add("quest")
     if c.cost_hours <= SHORT_HOURS:
         tags.add("short")
+    if c.calendar_hours / 24 - (c.play_hours if c.play_hours is not None else c.cost_hours) / 3.0 >= START_EARLY_DAYS:
+        tags.add("start-early")  # GuideEntry.wait_days
     return tags
 
 
@@ -87,7 +102,8 @@ def entry(c: Candidate, afk: set[str] | None = None, halved: set[str] | None = N
     return GuideEntry(track=c.track, headline=c.title, hours=c.cost_hours, value=f"{c.value:g} {c.unit}".strip(),
                       why=why, remaining=list(c.needs), tags=tags_of(c, afk, halved), confidence=confidence_of(c),
                       unsure=list(c.unknowns), steps=list(c.details),
-                      play_hours=c.play_hours if c.play_hours is not None else c.cost_hours)
+                      play_hours=c.play_hours if c.play_hours is not None else c.cost_hours,
+                      calendar_hours=c.calendar_hours)
 
 
 def guide(per_track: dict[str, list[Candidate]], mood: str | None = None,

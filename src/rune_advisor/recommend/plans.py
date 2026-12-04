@@ -107,6 +107,9 @@ class Plan:
     skills: set[str] = field(default_factory=set)
     guessed_hours: float = 0.0  # hours that are placeholders (DEFAULT_TEST_HOURS, per-unit tally guesses)
     skill_hours: float = 0.0  # hours of skill training in `hours` (the rest is quests and activities)
+    # Real-time hours the plan waits on beside its play (patch growth, weekly shop stock, a weekly points cap).
+    # Parts wait side by side, so adding plans keeps the longest wait.
+    calendar_hours: float = 0.0
 
     @property
     def net_hours(self) -> float:
@@ -118,7 +121,7 @@ class Plan:
         # Candidates cost net_hours, so the guessed part shrinks with it.
         share = self.net_hours / self.hours if self.hours else 1.0
         return {"needs": list(self.needs), "unknowns": list(self.unknowns), "skills": set(self.skills),
-                "guessed_hours": self.guessed_hours * share}
+                "guessed_hours": self.guessed_hours * share, "calendar_hours": self.calendar_hours}
 
     def reward_note(self) -> str | None:
         if self.reward_hours < 0.05:
@@ -141,6 +144,7 @@ class Plan:
         self.skills |= other.skills
         self.guessed_hours += other.guessed_hours
         self.skill_hours += other.skill_hours
+        self.calendar_hours = max(self.calendar_hours, other.calendar_hours)
         return self
 
 
@@ -303,6 +307,7 @@ def skill_plan(ctx: Context, skill: str, level: int) -> Plan:
     short = lp.materials_short or lp.materials_unmodelled
     return Plan(hours=lp.hours, steps=[f"get {level} {skill} (have {p.level(skill)}, ~{lp.hours:.1f}h)", *lp.steps],
                 materials_short=dict(lp.materials_short), skills={skill}, skill_hours=lp.hours,
+                calendar_hours=lp.calendar_hours,
                 needs=[f"{level} {skill} (have {p.level(skill)}, ~{lp.hours:.1f}h)"],
                 unknowns=[f"{skill}: supplies not fully costed"] if short else [])
 
@@ -441,6 +446,7 @@ def item_plan(ctx: Context, item: str, qty: int = 1, gather: bool = True) -> Pla
             transfers.append(f"earn ~{short:,.0f} more gp for the shops (~{short / gathering.COINS_PER_HOUR:.1f}h at "
                              f"{gathering.COINS_PER_HOUR / 1e6:g}m gp/h)")
         return Plan(hours=hours, uncertain=bool(g.short), needs=[f"{desc} (~{hours:.1f}h)"],
+                    calendar_hours=g.calendar_hours,
                     unknowns=[f"no source known for {', '.join(g.short)}"] if g.short else [],
                     steps=[f"make/buy {desc}: ~{hours:.1f}h"] + ["  " + s for s in g.steps + transfers])
     if found := ctx.activities.item_hours(item):

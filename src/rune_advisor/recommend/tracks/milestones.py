@@ -41,6 +41,7 @@ class _Milestones:
                 out.append(Candidate(
                     track=self.name, title=title, value=MILESTONE_VALUE.get(lvl, F2P_CAP_VALUE), unit="pts",
                     cost_hours=plan.hours, details=[f"{s.level} -> {lvl}", *plan.steps],
+                    calendar_hours=plan.calendar_hours,
                     # Missing materials take gathering time we don't model yet.
                     uncertain=bool(plan.materials_short) or plan.materials_unmodelled,
                     why=f"{s.level} -> {lvl}", needs=[f"{lvl} {skill} (have {s.level}, ~{plan.hours:.1f}h)"],

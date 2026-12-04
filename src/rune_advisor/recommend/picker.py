@@ -126,6 +126,8 @@ def pick(sections: dict[str, list[GuideEntry]], hours: float, exclude: set[str] 
     if fallback and not any(p.entry.track not in FIRST_TRACKS for p in chosen):
         for e in guessed:
             take(e)
+    # Goals that wait on the calendar go first in the session: their clock runs under the rest (longest wait first).
+    chosen.sort(key=lambda p: -p.entry.wait_days if "start-early" in p.entry.tags else 0.0)
     return chosen
 
 

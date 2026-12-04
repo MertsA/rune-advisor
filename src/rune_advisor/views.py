@@ -133,7 +133,8 @@ def profile_view(ctx) -> dict:
 def entry_view(e: GuideEntry, prep: list[str] | None = None) -> dict:
     return {"track": e.track, "headline": e.headline, "hours": e.hours, "play_hours": e.time_to_play,
             "value": e.value, "why": e.why, "left": list(e.remaining), "unsure": list(e.unsure),
-            "steps": list(e.steps), "tags": sorted(e.tags), "confidence": e.confidence, "prep": prep or []}
+            "steps": list(e.steps), "tags": sorted(e.tags), "confidence": e.confidence, "prep": prep or [],
+            "wait_days": round(e.wait_days, 1)}
 
 
 def guide_view(ctx, names=None, mood=None, session=None, top: int = 10, progress: Progress | None = None) -> dict:

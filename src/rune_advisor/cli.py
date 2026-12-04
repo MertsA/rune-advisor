@@ -243,6 +243,9 @@ def guide(player: str,
                               + (f" (+{len(e.remaining) - MAX_GUIDE_NEEDS} more)" if len(e.remaining) > MAX_GUIDE_NEEDS else "")))
             if e.unsure:
                 lines.append(("unsure", "; ".join(e.unsure[:MAX_GUIDE_NEEDS])))
+            if "start-early" in e.tags:
+                lines.append(("waits", f"~{e.wait_days:.0f} days beyond its own play (growth, weekly stock or caps): "
+                                       "start it first, the wait runs while you do other things"))
             for label, text in lines:
                 console.print(f"      [dim]{label}:[/dim] {text}", markup=True, highlight=False)
             for step in charge_steps(ctx, e.time_to_play if "combat" in e.tags else 0.0, session):
