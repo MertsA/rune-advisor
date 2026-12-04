@@ -127,6 +127,10 @@ def supply_hours(ctx: Context, monster_name: str, kill_hours: float, kills_per_h
                  ) -> tuple[float, str]:
     """(hours of getting supplies for `kill_hours` at a monster, a note saying how that was worked out): simulated
     where the monster's record allows, else `flat_share` of the kill time."""
+    from .. import elite_dungeons
+
+    if (run := elite_dungeons.supply_hours(ctx, monster_name, kill_hours)) is not None:
+        return run  # inside an Elite Dungeon: what a run uses up, not this monster's listed attack
     est = supplies(ctx, monster_name, kill_hours, kills_per_hour) if kill_hours > 0 else None
     if est is None:
         return flat_share * kill_hours, f"supplies: {flat_share:.0%} of kill time assumed"

@@ -54,7 +54,7 @@ from ..cost import row_skills, typical_rate
 from ..boosts import GATHERING_SKILLS, item_multiplier
 from ..drops import (ASSUMED_RATES, CASKETS_PER_HOUR, CHEST_OPEN_HOURS, DAILY_KINDS, EXCLUDED_SOURCES, KEY_CHESTS,
                      TASK_ONLY_DROPS,
-                     assumed_rate, drop_chance, level_needs,
+                     assumed_rate, drop_chance, dungeon_kills_per_hour, level_needs,
                      estimated_kills_per_hour, kills_per_hour, source_kind, sources_of, tables)
 from .. import claims, currencies, kingdom, respect, traits
 from .. import disassembly as dis
@@ -597,6 +597,10 @@ class Gatherer:
                 spot = f"{src} (ASSUMED rate: {why})"
                 self.flagged[spot] = why
                 est = (kph, skill, xph)
+            elif (run := dungeon_kills_per_hour(self.ctx.player, src)) is not None:
+                # Inside an Elite Dungeon: a share of solo runs, on assumptions the step should show.
+                spot = f"{src} (ASSUMED rate: {run[3]})"
+                self.flagged[spot] = run[3]
             kph, skill, xph = est
             # A plant's or patch's crop (harmony moss off a pillar, limpwurt off its plant) is grown: the farm model
             # covers it, not a guessed rate at the scenery.

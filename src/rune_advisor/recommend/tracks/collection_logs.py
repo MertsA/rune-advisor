@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import math
 
-from ...drops import boss_kills_per_hour, collection_logs, owned, sources_of, tables
+from ... import elite_dungeons
+from ...drops import boss_kills_per_hour, collection_logs, dungeon_kills_per_hour, owned, sources_of, tables
 from ...mechanics import combat
 from .. import gathering
 from ..base import HIGH_ALCH_SECONDS, Candidate, Context, drop_coins_per_kill
@@ -83,6 +84,11 @@ def _source(items: list[str]) -> str | None:
 def _chance(item: str, listed: float | None, src: str | None) -> float | None:
     if listed:
         return float(listed)
+    if src and (run := elite_dungeons.bosses_of(src)):
+        # An Elite Dungeon's log is filled by full runs, which kill all three bosses: an item's chance a run is its
+        # best line at whichever of them drops it (the solo line: the tables hold every team size's).
+        return max((chance * (qty or 1) for s, chance, qty in sources_of(item)
+                    if s in run and isinstance(chance, (int, float)) and chance), default=None)
     for s, chance, qty in sources_of(item):
         if s == src and isinstance(chance, (int, float)) and chance:
             return chance * (qty or 1)
@@ -111,6 +117,8 @@ class _CollectionLogs:
             src = _source(list(c["items"]))
             if src is None:
                 continue
+            if run := elite_dungeons.bosses_of(src):
+                src = run[-1]  # an Elite Dungeon's log: full runs, rated at its last boss
             pets = [i for i in missing if i in c["pets"]]
             rest = [i for i in missing if i not in c["pets"]]
             chances = {i: _chance(i, c["items"][i], src) for i in missing}
@@ -118,7 +126,10 @@ class _CollectionLogs:
             unknown = [i for i in rest if not chances[i]]
             boss = boss_kills_per_hour(p, src)
             unknowns = []
-            if boss:
+            if (run := dungeon_kills_per_hour(p, src)) is not None:  # inside an Elite Dungeon: a run a kill
+                kph, how = run[0], f"{run[0]:,.2g} kills/h ({run[3]})"
+                unknowns.append(how)
+            elif boss:
                 kph, how = boss.kills_per_hour, f"{boss.kills_per_hour:,.0f} kills/h ({boss.guide})"
                 if boss.group:
                     unknowns.append("the guide's rate is for a team")

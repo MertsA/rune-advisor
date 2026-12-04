@@ -33,7 +33,7 @@ import dataclasses
 from itertools import combinations
 
 from ... import sim
-from ...drops import ASSUMED_RATES, EXCLUDED_SOURCES, TASK_ONLY_DROPS, WAVE_FINALES, cannot_farm, source_quests, spawned_from, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, BOSS_OVERHEAD_SECONDS
+from ...drops import ASSUMED_RATES, EXCLUDED_SOURCES, TASK_ONLY_DROPS, WAVE_FINALES, cannot_farm, source_quests, spawned_from, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, dungeon_kills_per_hour, BOSS_OVERHEAD_SECONDS
 from ...gear import STYLES, _item, best_loadout, damage_score, equipment, owned_equipment, typical_damage
 from .. import gathering
 from ..base import HIGH_ALCH_SECONDS, Candidate, Context, drop_coins_per_kill
@@ -112,6 +112,8 @@ def _kill_rate(ctx: Context, monster: str) -> tuple[float, str, bool] | None:
     if (spawn := spawned_from(monster)) is not None:  # a rare spawn is never a boss to walk up to
         est = estimated_kills_per_hour(ctx.player, monster, ctx.combat_style, levels=False)
         return (est[0], f"~{est[0]:.3g} an hour (appears after 1 in {1 / spawn[1]:,.0f} {spawn[0]} kills)", False) if est else None
+    if (run := dungeon_kills_per_hour(ctx.player, monster)) is not None:  # inside an Elite Dungeon: a run a kill
+        return run[0], f"~{run[0]:.2g} kills/h ({run[3]})", False
     boss = boss_kills_per_hour(ctx.player, monster)
     if boss:
         how = f"{boss.kills_per_hour:.0f} kills/h ({boss.guide.removeprefix('Money making guide/')}"
@@ -164,6 +166,10 @@ def _unlocks(ctx: Context, monster: str, items: list[str], work_hours: float = 0
     for s, lvl in level_needs(ctx.player, monster).items():  # the monster's Slayer level, a guide's skills
         needs[s] = max(needs.get(s, 0), lvl)
         boostable[s] = not (s == "Slayer" and any(i in TASK_ONLY_DROPS for i in items))
+    from ... import elite_dungeons
+
+    for s in elite_dungeons.needs(ctx.player, monster):
+        boostable[s] = False  # a dungeon guide's levels are for what they unlock (overloads, curses, perks), not a gate
     for name in items:
         for s, lvl in (_item(name).reqs if _item(name) else {}).items():
             if lvl > needs.get(s, 0):
@@ -714,14 +720,15 @@ class _Gear:
                              *([f"+{supply:.1f}h making supplies ({supply_note})"] if supply_note else []),
                              *([f"loot: ~{gp * kills / 1e6:,.1f}m gp in coins and alchables (~{coin_hours:.1f}h of money making)"]
                                if coin_hours >= 0.05 else [])],
-                    uncertain=group or unlocks.uncertain or "estimated" in how,
+                    uncertain=group or unlocks.uncertain or "estimated" in how or "ASSUMED" in how,
                     why=gain_words(p, gain, target, what, " over your best owned", names)
                     + (f"; faster kills save ~{saved:.1f}h of your remaining {target} training (cost {gross:.1f}h -> {hours:.1f}h)"
                        if saved >= 0.05 else ""), skills=set(unlocks.skills),
                     needs=unlocks.needs + [f"~{kills:,.0f} kills of {src} (~{kills / kph:.1f}h)"],
                     unknowns=unlocks.unknowns + (["group content: the guide's rate is for a team"] if group else [])
                     + ([supply_note] if supply_note else [])
-                    + (["kill rate estimated from gear"] if "estimated" in how else []),
+                    + (["kill rate estimated from gear"] if "estimated" in how else [])
+                    + ([how] if "ASSUMED" in how else []),
                 ))
         out += _crafted(ctx)
         out += _bought(ctx)

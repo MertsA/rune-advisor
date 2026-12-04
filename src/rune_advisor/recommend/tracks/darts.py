@@ -13,7 +13,7 @@ import json
 from functools import cache
 from ... import datapkg
 
-from ...drops import bosses, boss_kills_per_hour, boss_sim_kills_per_hour, drop_chance, tables
+from ...drops import bosses, boss_kills_per_hour, boss_sim_kills_per_hour, drop_chance, dungeon_kills_per_hour, tables
 from ...gear import STYLES
 from ..base import Candidate, Context
 from ..supplies import supply_hours
@@ -78,6 +78,9 @@ def drop_value(ctx: Context) -> dict[str, tuple[float, list[str]]]:
 def kill_hours(ctx: Context, boss: str) -> tuple[float | None, str]:
     """(hours one kill takes the player, how) or (None, why not) when no rate is known."""
     p = ctx.player
+    if run := dungeon_kills_per_hour(p, boss):  # inside an Elite Dungeon: the run to it, which a dart doesn't skip
+        h = 1 / run[0]
+        return h + (supply_hours(ctx, boss, h, run[0], SUPPLY_TAX)[0] if p.ironman else 0), f"~{run[0]:,.2g} kills/h ({run[3]})"
     if rate := boss_kills_per_hour(p, boss):
         h = 1 / rate.kills_per_hour
         return h + (supply_hours(ctx, boss, h, rate.kills_per_hour, SUPPLY_TAX)[0] if p.ironman else 0), f"{rate.kills_per_hour:,.1f} kills/h ({rate.guide.removeprefix('Money making guide/')})"

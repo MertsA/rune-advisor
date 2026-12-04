@@ -165,6 +165,8 @@ def boss_sim_kills_per_hour(player: PlayerState, monster: str,
     from .mechanics import combat
 
     m = tables()["monsters"].get(monster)
+    if (run := dungeon_kills_per_hour(player, monster)) is not None:
+        return run[:3]  # inside an Elite Dungeon: a share of a run, never the fight alone
     if not m or not m.get("xp") or (m.get("members", True) and not player.members):
         return None
     sim = combat.kills_per_hour(player, monster, overhead, buffed=True)  # a boss: prayers and potions on
@@ -172,6 +174,19 @@ def boss_sim_kills_per_hour(player: PlayerState, monster: str,
         return None
     kph, how, _ = sim
     return kph, STYLES[how], kph * m["xp"]
+
+
+def dungeon_kills_per_hour(player: PlayerState, source: str) -> tuple[float, str, float, str] | None:
+    """(kills/h, combat skill, xp/h, how) for anything inside an Elite Dungeon (elite_dungeons.rate: a share of
+    solo runs at the guide's pace), None outside one. Its levels and quests are level_needs / source_quests."""
+    from . import elite_dungeons
+    from .gear import STYLES
+
+    r = elite_dungeons.rate(player, source)
+    if r is None:
+        return None
+    xp = (tables()["monsters"].get(source) or {}).get("xp") or 0
+    return r.per_hour, STYLES[r.style], r.per_hour * xp, r.how
 
 
 # Flagged estimates for drop sources with no kill or catch rate (the user's rule, 2026-11-21: an item and its whole
@@ -244,8 +259,10 @@ SOURCE_QUESTS = (("(Fight Cauldron)", "The Elder Kiln"), ("Har-Aken", "The Elder
 
 def source_quests(player: PlayerState, source: str) -> list[str]:
     """Quests the player still has to finish before a drop source can be reached."""
+    from . import elite_dungeons
+
     out = []
-    for part, quest in SOURCE_QUESTS:
+    for part, quest in [*SOURCE_QUESTS, *((source, q) for q in elite_dungeons.quests(source))]:
         q = player.quests.get(quest)
         if part in source and q is not None and not q.done and quest not in out:
             out.append(quest)
@@ -298,6 +315,12 @@ def assumed_rate(player: PlayerState, source: str, style: tuple[str, float],
     if EXCLUDED_SOURCES.search(source) or source in KEY_CHESTS or cannot_farm(source) \
             or (levels and source_quests(player, source)):
         return None
+    from . import elite_dungeons
+
+    if elite_dungeons.place(source) is not None:  # inside an Elite Dungeon: a share of a run
+        if levels and elite_dungeons.needs(player, source):
+            return None
+        return dungeon_kills_per_hour(player, source)
     if (spawn := spawned_from(source)) is not None:  # as many an hour as its spawner's kills bring
         base = estimated_kills_per_hour(player, spawn[0], style, levels) or assumed_rate(player, spawn[0], style, levels)
         return (base[0] * spawn[1], base[1], 0.0, f"appears after 1 in {1 / spawn[1]:,.0f} {spawn[0]} kills") if base else None
@@ -424,6 +447,10 @@ def level_needs(player: PlayerState, source: str) -> dict[str, int]:
             sk = SKILL_ALIASES.get(sk, sk)
             if player.level(sk) < lvl:
                 need[sk] = max(need.get(sk, 0), int(lvl))
+    from . import elite_dungeons
+
+    for sk, lvl in elite_dungeons.needs(player, name).items():  # the solo guide's levels, ASSUMED needed
+        need[sk] = max(need.get(sk, 0), lvl)
     return need
 
 
@@ -489,6 +516,13 @@ def estimated_kills_per_hour(player: PlayerState, monster: str, style: tuple[str
         return estimated_kills_per_hour(player, loot.group(1), style, levels) if loot.group(2) == "normal" else None
     if monster in WAVE_FINALES or cannot_farm(monster) or (levels and source_quests(player, monster)):
         return None
+    from . import elite_dungeons
+
+    if elite_dungeons.place(monster) is not None:  # inside an Elite Dungeon: a share of a run, whatever it is
+        if levels and elite_dungeons.needs(player, monster):
+            return None
+        run = dungeon_kills_per_hour(player, monster)
+        return run[:3] if run else None
     if (spawn := spawned_from(monster)) is not None:  # a rare spawn: its spawner's kills x the chance of it
         base = estimated_kills_per_hour(player, spawn[0], style, levels)
         return (base[0] * spawn[1], base[1], base[2]) if base else None
