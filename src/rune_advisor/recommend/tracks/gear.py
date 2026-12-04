@@ -33,7 +33,7 @@ import dataclasses
 from itertools import combinations
 
 from ... import sim
-from ...drops import TASK_ONLY_DROPS, cannot_farm, spawned_from, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, BOSS_OVERHEAD_SECONDS
+from ...drops import ASSUMED_RATES, TASK_ONLY_DROPS, WAVE_FINALES, cannot_farm, source_quests, spawned_from, boss_kills_per_hour, bosses, estimated_kills_per_hour, level_needs, sources_of, tables, boss_sim_kills_per_hour, BOSS_OVERHEAD_SECONDS
 from ...gear import STYLES, _item, best_loadout, damage_score, equipment, owned_equipment
 from .. import gathering
 from ..base import HIGH_ALCH_SECONDS, Candidate, Context, drop_coins_per_kill
@@ -106,6 +106,9 @@ def _kill_rate(ctx: Context, monster: str) -> tuple[float, str, bool] | None:
     """(kills/h, how, group content?) for a drop source."""
     if cannot_farm(monster):
         return None
+    if monster in WAVE_FINALES:  # the Fight Cave / Fight Kiln: a whole run a kill, never the boss's own rate
+        n, why = ASSUMED_RATES["wave"]
+        return n, f"{n:g} an hour (ASSUMED: {why})", False
     if (spawn := spawned_from(monster)) is not None:  # a rare spawn is never a boss to walk up to
         est = estimated_kills_per_hour(ctx.player, monster, ctx.combat_style, levels=False)
         return (est[0], f"~{est[0]:.3g} an hour (appears after 1 in {1 / spawn[1]:,.0f} {spawn[0]} kills)", False) if est else None
@@ -156,6 +159,8 @@ def _unlocks(ctx: Context, monster: str, items: list[str], work_hours: float = 0
         for q in boss.row.get("quests") or []:
             if q in ctx.player.quests:
                 plan.add(quest_plan(ctx, q))
+    for q in source_quests(ctx.player, monster):  # the place itself is a quest's
+        plan.add(quest_plan(ctx, q))
     for s, lvl in level_needs(ctx.player, monster).items():  # the monster's Slayer level, a guide's skills
         needs[s] = max(needs.get(s, 0), lvl)
         boostable[s] = not (s == "Slayer" and any(i in TASK_ONLY_DROPS for i in items))

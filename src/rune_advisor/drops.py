@@ -227,7 +227,23 @@ SPAWNED_FROM = {
     "Veil-ripper Ozharakha": ("Soulgazer (elite)", 1 / 1500), "Barry the Destroyer": ("Rune dragon (elite)", 1 / 512),
     "Super Cow": ("Cow", ELITE_SPAWN), "Slasher Demon": ("Ripper Demon", ELITE_SPAWN),
     "Sanguine Alpha": ("Sanguine werewolf", ELITE_SPAWN),
+    # A Warriors' Guild cyclops killed with a rune or dragon defender wielded; the wiki gives no chance: ASSUMED
+    # the special elites'. The defenders before it (bronze to rune, each off the cyclopes) aren't modelled.
+    "Cyclossus": ("Cyclops", SPECIAL_ELITE_SPAWN),
 }
+# Places a quest opens: (the source's name contains, the quest). Its monsters are no source before the quest
+# (found on a blank level 40 account, 2026-12-03: "Farm TokHaar-Mej (Fight Cauldron)" with nothing done).
+SOURCE_QUESTS = (("(Fight Cauldron)", "The Elder Kiln"), ("Har-Aken", "The Elder Kiln"), ("TokHaar-", "The Elder Kiln"))
+
+
+def source_quests(player: PlayerState, source: str) -> list[str]:
+    """Quests the player still has to finish before a drop source can be reached."""
+    out = []
+    for part, quest in SOURCE_QUESTS:
+        q = player.quests.get(quest)
+        if part in source and q is not None and not q.done and quest not in out:
+            out.append(quest)
+    return out
 
 
 def spawned_from(source: str) -> tuple[str, float] | None:
@@ -268,7 +284,8 @@ def assumed_rate(player: PlayerState, source: str, style: tuple[str, float],
     """(per hour, skill, xp/h, why) for a drop source with no kill or catch rate: a flagged estimate (ASSUMED_RATES),
     or None where no play gets it (EXCLUDED_SOURCES, free-to-play, and with `levels` a Slayer or guide level the
     player lacks; levels=False rates it as if met: the caller costs `level_needs`)."""
-    if EXCLUDED_SOURCES.search(source) or source in KEY_CHESTS or cannot_farm(source):
+    if EXCLUDED_SOURCES.search(source) or source in KEY_CHESTS or cannot_farm(source) \
+            or (levels and source_quests(player, source)):
         return None
     if (spawn := spawned_from(source)) is not None:  # as many an hour as its spawner's kills bring
         base = estimated_kills_per_hour(player, spawn[0], style, levels) or assumed_rate(player, spawn[0], style, levels)
@@ -367,7 +384,7 @@ def estimated_kills_per_hour(player: PlayerState, monster: str, style: tuple[str
         # A boss whose loot the wiki tables per mode ("Zemouregal & Vorkath loot (normal)"): the normal mode's
         # table at the boss's own rate; story and hard modes aren't separate rates here.
         return estimated_kills_per_hour(player, loot.group(1), style, levels) if loot.group(2) == "normal" else None
-    if monster in WAVE_FINALES or cannot_farm(monster):
+    if monster in WAVE_FINALES or cannot_farm(monster) or (levels and source_quests(player, monster)):
         return None
     if (spawn := spawned_from(monster)) is not None:  # a rare spawn: its spawner's kills x the chance of it
         base = estimated_kills_per_hour(player, spawn[0], style, levels)

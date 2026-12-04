@@ -5238,3 +5238,16 @@ def test_a_rare_spawn_is_rated_through_the_monster_that_spawns_it():
     assert drops.spawned_from("Soulgazer") is None and drops.spawned_from("Abyssal demon (elite)")[1] == 1 / 1000
     assert drops.spawned_from("Barry the Destroyer") == ("Rune dragon", pytest.approx(1 / 50 / 512))
     assert drops.spawned_from("Slasher Demon") == ("Ripper Demon", 1 / 1000)
+
+
+def test_a_quest_place_is_no_drop_source_before_its_quest():
+    from rune_advisor import drops
+    from rune_advisor.models import PlayerState, Quest, QuestStatus
+
+    p = PlayerState(name="PlayerOne", members=True)
+    p.quests = {"The Elder Kiln": Quest("The Elder Kiln", QuestStatus.NOT_STARTED, 2)}
+    assert drops.source_quests(p, "TokHaar-Mej (Fight Cauldron)") == ["The Elder Kiln"]
+    assert drops.source_quests(p, "Cow") == []
+    p.quests = {"The Elder Kiln": Quest("The Elder Kiln", QuestStatus.COMPLETED, 2)}
+    assert drops.source_quests(p, "TokHaar-Mej (Fight Cauldron)") == []
+    assert drops.spawned_from("Cyclossus")[0] == "Cyclops"
