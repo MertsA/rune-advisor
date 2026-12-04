@@ -264,3 +264,46 @@ class _DndTokens:
 
 
 DndTokensTrack = _DndTokens()
+
+
+EVERY = {"daily": "every day", "weekly": "every week (resets Wednesday)", "monthly": "every month"}
+PER_WEEK = {"daily": 7.0, "weekly": 1.0, "monthly": 12 / 52}
+
+
+class _Dnds:
+    """The Distractions & Diversions worth turning up for now the reset tokens are gone (2026-11-23): each one's
+    reset valued as the tokens were (Valuer), offered when it saves more of the player's planned work than it
+    takes to play. Whether it has already been done this period isn't in the export."""
+    name = "dnds"
+    description = "Distractions & Diversions worth doing each day, week or month: the planned work one saves against its own time"
+
+    def candidates(self, ctx: Context, today: date | None = None) -> list[Candidate]:
+        if not ctx.player.members:
+            return []
+        data = rules()
+        valuer = Valuer(ctx)
+        out = []
+        for r in rewards(ctx.player):
+            v = valuer.value(r)
+            if v.net <= 0 or r.blocked:
+                continue
+            weekly = v.net * PER_WEEK[r.cadence]
+            details = [*v.lines, f"comes round {EVERY[r.cadence]}: ~{weekly:.1f}h a week net when never missed",
+                       *(f"assumes {a}" for a in r.assumptions), *r.notes]
+            unknowns = ["the export doesn't say whether it is already done this " + {"daily": "day", "weekly": "week",
+                                                                                        "monthly": "month"}[r.cadence],
+                        "its duration is an assumption"]
+            if r.players > 1:
+                unknowns.append(f"needs {r.players}+ players")
+            out.append(Candidate(
+                track=self.name, title=f"Do {r.dnd} ({r.cadence})", value=round(v.hours, 2), unit="h saved",
+                cost_hours=round(r.minutes / 60, 2), uncertain=True, details=details,
+                why=f"~{v.hours * 60:.0f} min of your plans' work for ~{r.minutes:.0f} min, {EVERY[r.cadence]}",
+                needs=[f"{r.dnd} (~{r.minutes:.0f} min)"], unknowns=unknowns, skills=set(r.xp)))
+        skipped = [n for c in CADENCES for n in data.get("not_valued", {}) if n in data["dnds"].get(c, [])]
+        if out and skipped:
+            out[0].details.append("not valued: " + ", ".join(skipped))
+        return sorted(out, key=lambda c: -(c.value - c.cost_hours))
+
+
+DndsTrack = _Dnds()

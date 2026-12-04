@@ -5260,3 +5260,26 @@ def test_an_unmodelled_area_task_is_guessed_by_its_tier():
     assert plans.area_task_tier("Area Tasks / Elite Ardougne") == "Elite"
     assert plans.area_task_tier("Area Tasks") is None and plans.area_task_tier("Lore / Quests") is None
     assert plans.AREA_TASK_HOURS["Beginner"] < plans.AREA_TASK_HOURS["Hard"] < plans.DEFAULT_TEST_HOURS + 0.01
+
+
+def test_recurring_dnds_are_offered_only_when_they_pay(monkeypatch):
+    from rune_advisor.dnd import Reward
+    from rune_advisor.recommend.tracks import ALL_TRACKS, dnd_tokens
+
+    good = Reward("Penguin Hide and Seek", "weekly", 20, xp={"Slayer": 1000.0})
+    slow = Reward("Slow One", "daily", 120, xp={"Slayer": 1000.0})
+    gated = Reward("Gated", "monthly", 5, xp={"Slayer": 1000.0}, blocked=["a quest"])
+
+    class FakeValuer:
+        def __init__(self, ctx): pass
+        def value(self, r): return dnd_tokens.Valued(r, 1.0, ["1,000 Slayer xp"])
+
+    class Ctx:
+        class player:
+            members = True
+
+    monkeypatch.setattr(dnd_tokens, "Valuer", FakeValuer)
+    monkeypatch.setattr(dnd_tokens, "rewards", lambda p: [good, slow, gated])
+    cands = ALL_TRACKS["dnds"].candidates(Ctx())
+    assert [c.title for c in cands] == ["Do Penguin Hide and Seek (weekly)"]
+    assert cands[0].cost_hours == pytest.approx(0.33) and cands[0].value == 1.0
