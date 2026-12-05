@@ -114,3 +114,88 @@ def test_a_guides_recipe_method_is_rated_by_the_planner():
     assert timed_row({**darts, "method": "Crafteneering (protoleather bodies)", "skill": "Crafting",
                       "recipe": {"output": "Protoleather body", "variants": [], "match": "high"}}, p) is None
     assert timed_row({**darts, "basis": "simulated"}, p) is None and timed_row({**darts, "recipe": None}, p) is None
+
+
+# No recipe's rate is clamped to the skill's (the user, 2026-12-04: "Rather than capping... uncap it and flag those
+# cases"). What the clamp had been hiding, and what a plan now says about the rates it leans on.
+
+def test_a_recipes_rate_is_its_own_and_the_plan_says_which_to_check():
+    from rune_advisor.recommend.catalogue import bank_mix
+
+    p = _player(Archaeology=99)
+    artefact = next(r for r in by_output()["Ork cleaver sword"] if r["skill"] == "Archaeology")
+    p.inventories = {"BANK": {name: int(qty) * 3 for name, qty in artefact["materials"]}}
+    mix = bank_mix(p, "Archaeology", xp_at("Archaeology", 99), 20_000, lambda lvl: 300_000)
+    made = next(run for run in mix.runs if run[0] == "Ork cleaver sword")
+    own_rate = effective(p, artefact)["xp"] * 3600 / action_seconds(effective(p, artefact), p)
+    assert own_rate > 2 * 300_000  # a restoration is seconds of work for thousands of xp: its supplies limit it
+    assert mix.hours == pytest.approx(mix.xp / own_rate, rel=0.3)  # not the hours 300,000 an hour would take
+    said = processing.doubts(mix.leaned_on, p)
+    assert len(said) == 1 and said[0].startswith("UNCHECKED recipe rates") and "Ork cleaver sword x" in said[0]
+    # Ticks a page leaves out (or gives as 0) are said too; a recipe within reach of the skill's rate is not named.
+    sweetcorn = _recipe("Cooked sweetcorn")
+    assert processing.doubts([(sweetcorn, 100_000, 300_000)], p)[0].startswith("ASSUMED ticks")
+    assert not processing.timed({**sweetcorn, "ticks": 0.0}, p)
+    assert processing.doubts([(_recipe("Elder rune bar"), 100_000, 300_000)], p) == []
+
+
+def test_building_a_facility_is_done_once():
+    from rune_advisor.recommend.catalogue import catalogue, one_time_build
+
+    # A Dream of Iaia station: 50,000 of four base camp resources for 15,000 xp, once.
+    station = {"skill": "Crafting", "output": "Tannery", "facility": "Tannery", "materials": [["Wood", 50000.0]], "other_skills": []}
+    assert one_time_build(station) and one_time_build({**station, "output": "Fletcher's hut", "facility": "Fletcher&#39;s hut"})
+    assert one_time_build({**station, "skill": "Herblore", "output": "Apothecary", "facility": "Apothecary (scenery)"})
+    # A quest's pig machine pays Crafting and Summoning too, and is listed under each.
+    assert one_time_build({"skill": "Crafting", "output": "Pack pig machine", "facility": "", "materials": [],
+                           "other_skills": [["Summoning", 44], ["Construction", 44]]})
+    outputs = {r["output"] for r in catalogue()}
+    assert not outputs & {"Tannery", "Apothecary", "Fletcher's hut", "Pack pig machine"}
+    assert "Mahogany table" in outputs or "Mahogany plank" in outputs  # ordinary recipes stay
+
+
+def test_a_lunar_cast_needs_the_book_and_is_compared_with_the_guides_cast():
+    from rune_advisor.models import Quest, QuestStatus
+    from rune_advisor.recommend.catalogue import _usable
+
+    cast = _recipe("Harralander tar", output_qty=405.0)
+    by_hand = _recipe("Harralander tar", output_qty=15.0)
+    assert "Lunar Diplomacy" in cast["quests"] and "Lunar Diplomacy" not in by_hand["quests"]
+    p = _player(Herblore=90, Magic=90)
+    p.quests = {"Lunar Diplomacy": Quest("Lunar Diplomacy", QuestStatus.NOT_STARTED, 2)}
+    assert not _usable(cast, p) and _usable(by_hand, p)
+    # The guide rates the pestle and the spell apart (140,000 and "roughly 3.9 million" an hour): so does the check.
+    guide = {"skill": "Herblore", "method": "Harralander tar (swamp tar and clean harralander)", "level_min": 44,
+             "level_max": None, "xp_per_hour_low": 140_000, "xp_per_hour_high": None, "figure": "typical",
+             "recipe": {"output": "Harralander tar", "match": "high", "variants": []}}
+    done = _player(Herblore=90, Magic=90)
+    assert 0.8 < timed_row(guide, done)["guide_ratio"] < 1.25
+    spell = timed_row({**guide, "method": "Harralander tar by Telekinetic Grind (a backpack a cast)",
+                       "xp_per_hour_low": 3_900_000}, done)
+    assert spell["xp_per_hour_low"] > 1_500_000 and spell["recipe"]["variants"][0]["output_qty"] == 405.0
+
+
+def test_adorning_a_set_is_assumed_to_go_as_burial_does():
+    # Tailoring page: adorning is "similar to creating burial equipment"; its time is on no page ("Varies").
+    adorned = _recipe("Apex hide armour (adorned)")
+    assert processing.assumed_ticks(adorned) == pytest.approx((384 + 960 + 192 + 576 + 192) / 2)
+    assert not processing.timed(adorned, _player(Crafting=100))
+    assert effective(_player(Crafting=100), adorned)["xp"] == pytest.approx(304_128)
+    assert effective(_player(Crafting=106), adorned)["xp"] == pytest.approx(304_128 * 1.05)
+    assert effective(_player(Crafting=110), adorned)["xp"] == pytest.approx(304_128 * 1.10)
+    rate = 304_128 * 3600 / action_seconds(adorned, _player(Crafting=100))
+    assert 1_300_000 < rate < 1_700_000  # the + 5 steps before it pay 1.32 million an hour
+
+
+def test_the_forging_model_covers_items_its_own_lists_lack():
+    # The forging data lists a metal's armour and a few others; the catalogue's other anvil items (weapons) are
+    # forged the same way from their bars. They had 2 assumed ticks, hidden by the clamp.
+    p = _player(Smithing=100, Firemaking=99)
+    assert smithing.step_ticks(p, "Primal warhammer") == smithing.step_ticks(p, "Primal full helm")  # both 2 bars
+    plus5, burial = smithing.step_ticks(p, "Primal warhammer + 5"), smithing.step_ticks(p, "Primal burial warhammer")
+    assert 0.45 < burial / plus5 < 0.55
+    assert smithing.step_ticks(p, "Primal off hand burial warhammer") == burial  # the name the catalogue gives it
+    # A page with no facility: still forged.
+    off_hand = _recipe("Adamant off hand warhammer")
+    assert not off_hand["facility"] and processing.timed(off_hand, p)
+    assert action_seconds(off_hand, p) == pytest.approx(action_seconds(_recipe("Adamant warhammer"), p))

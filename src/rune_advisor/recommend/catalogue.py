@@ -10,7 +10,7 @@ Recipes are single steps, and what one step makes goes back into the stock, so c
 their own (logs -> unstrung bows -> bows). A recipe is only used once the player meets its level,
 its other skill levels and its quests, and members recipes are skipped on free-to-play.
 
-Speed comes from the recipe's ticks plus banking overhead, capped at the skill's normal rate
+Speed comes from the recipe's ticks plus banking overhead, never clamped to the skill's normal rate
 (a 1-tick recipe isn't really 3m xp/h). Recipes far slower than normal training (turning pouches
 into scrolls, cutting gems into bolt tips) are skipped: they'd use up useful items for little xp.
 Materials from Group Ironman groupmates are used after
@@ -27,6 +27,7 @@ Material-limited xp gets two free boosts here (time isn't the limit, so they cos
 
 from __future__ import annotations
 
+import html
 import json
 import math
 import re
@@ -37,7 +38,7 @@ from .. import datapkg, recipe_unlocks
 
 from ..models import PlayerState
 from ..xp import level_at_xp
-from ..mechanics.processing import capped, effective
+from ..mechanics.processing import effective
 from .materials import _borrow
 
 MAX_STEPS = 200
@@ -83,11 +84,27 @@ def one_time_build(r: dict) -> bool:
         return False
     if "Statue plinth" in facility:
         return True
-    if r.get("skill") != "Construction":
+    # Building the facility itself (a Dream of Iaia station: "Tannery" at "Tannery", 15,000 xp once).
+    if facility and html.unescape(facility).removesuffix(" (scenery)") == r["output"]:
+        return True
+    # A build paying several skills is listed once a skill (a quest's pig machine under Crafting and Summoning too).
+    if r.get("skill") != "Construction" and not any(s == "Construction" for s, _ in r.get("other_skills") or []):
         return False
     if not facility:  # an item built anywhere (a ship's frame), else scenery: a quest's pig machine, a paddock
         return r["output"] not in members_items()
     return not REPEATABLE_BUILD.search(facility) or facility.startswith("Pig ")
+
+
+LUNAR_QUEST = "Lunar Diplomacy"
+
+
+def _lunar(r: dict) -> dict:
+    """A recipe cast from the Lunar spellbook (astral runes and a Magic level: Telekinetic Grind's 60 a cast,
+    Superglass Make) needs the book: the wiki's recipe lists the level and runes, not the quest."""
+    cast = any(m == "Astral rune" for m, _ in r["materials"]) and \
+        (r["skill"] == "Magic" or any(s == "Magic" for s, _ in r.get("other_skills") or []))
+    return {**r, "quests": [*r["quests"], LUNAR_QUEST], "lunar": True} if cast and LUNAR_QUEST not in r["quests"] \
+        else ({**r, "lunar": True} if cast else r)
 
 
 def _blueprint_ticks(r: dict) -> dict:
@@ -180,6 +197,7 @@ def catalogue() -> list[dict]:
                     and "(Dungeoneering)" not in (r.get("facility") or "")
                     and not one_time_build(r)]
     out = [{**r, "output": _alias(r["output"])} if _alias(r["output"]) != r["output"] else r for r in out]
+    out = [_lunar(r) for r in out]
     out = [_blueprint_ticks(r) if r["output"] in REPEATABLE_BLUEPRINTS else r for r in out]
     out = [_binding(r) if r["output"].startswith(BINDING_CONTRACT) else r for r in out]
     from ..currencies import arc_recipes, shop_recipes
@@ -289,6 +307,8 @@ class BankMix:
     used: dict[str, float] = field(default_factory=dict)  # items used up (own + group)
     vos_clan: str | None = None  # Voice of Seren clan whose boost the plan assumes
     boosts: list[str] = field(default_factory=list)  # how-to notes of recipe boosts used (Shrine of Inanna)
+    # (recipe, its xp an hour, the skill's rate then) of each run past FOLD_SHARE of the mix: processing.doubts
+    leaned_on: list[tuple[dict, float, float]] = field(default_factory=list)
 
     def describe(self, skill: str) -> list[str]:
         steps = [f"{member}: put {n:,} {name} in group storage (or trade them) for {self.recipient or 'this player'}"
@@ -408,9 +428,9 @@ def bank_mix(player: PlayerState, skill: str, start_xp: float, xp_needed: float,
              min_rate: Callable[[int], float] | None = None) -> BankMix:
     """Spend the player's (then the group's) items on `skill` recipes, up to `xp_needed` xp.
 
-    Recipe rates come from their ticks and bank trips (mechanics/processing.py); `rate_cap(level)` caps the
-    ones without ticks. Recipes slower than `min_rate(level)`
-    (default MIN_RATE_SHARE of the cap) aren't worth the items they use up."""
+    Recipe rates come from their ticks and bank trips (mechanics/processing.py), never clamped; `rate_cap(level)`
+    is the skill's rate, which says which recipes are too slow (`min_rate(level)`, default MIN_RATE_SHARE of it:
+    not worth the items they use up) and which are far past it (BankMix.leaned_on, flagged by the plan)."""
     min_rate = min_rate or (lambda lvl: MIN_RATE_SHARE * rate_cap(lvl))
     own = player.holdings
     stock: dict[str, float] = dict(own)
@@ -435,6 +455,7 @@ def bank_mix(player: PlayerState, skill: str, start_xp: float, xp_needed: float,
         return stock.get(name, 0) + (gems if _is_charm(name) else 0)
 
     used_total: dict[str, float] = {}
+    leaned: list[tuple[float, dict, float, float]] = []
     for _ in range(MAX_STEPS):
         if remaining <= 0:
             break
@@ -447,7 +468,7 @@ def bank_mix(player: PlayerState, skill: str, start_xp: float, xp_needed: float,
             if can < 1:
                 continue
             seconds = _recipe_seconds(r, player)
-            rate = capped(xp_per_action(r) * 3600 / seconds, r, rate_cap(level))
+            rate = xp_per_action(r) * 3600 / seconds
             if rate < min_rate(level):
                 continue
             key = (rate, xp_per_action(r))
@@ -473,6 +494,7 @@ def bank_mix(player: PlayerState, skill: str, start_xp: float, xp_needed: float,
             used_total[name] = used_total.get(name, 0) + take
         stock[r["output"]] = stock.get(r["output"], 0) + actions * r["output_qty"]
         mix.runs.append((r["output"], actions, actions * r["output_qty"], gained, used))
+        leaned.append((gained, r, rate, rate_cap(level)))
         mix.xp += gained
         mix.hours += gained / rate
         xp, remaining = xp + gained, remaining - gained
@@ -486,4 +508,5 @@ def bank_mix(player: PlayerState, skill: str, start_xp: float, xp_needed: float,
             mix.transfers += _borrow(name, short, group or {})
     mix.stock = {name: int(n) for name, n in stock.items() if n >= 1}
     mix.used = used_total
+    mix.leaned_on = [(r, rate, cap) for gained, r, rate, cap in leaned if gained >= FOLD_SHARE * mix.xp]
     return mix

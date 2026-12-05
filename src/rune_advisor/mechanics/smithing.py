@@ -144,6 +144,44 @@ def _steps(item: dict, metal: dict, s: dict) -> list[tuple[float, float, int]]:
     return chain
 
 
+_CATALOGUE: dict | None = None
+
+
+def _from_catalogue() -> dict:
+    """What the recipe catalogue knows of anvil items that the forging data's item lists lack (weapons mostly: a
+    metal's list has its armour, pickaxe and one or two others): {"items": {bar: [{name, bars, plus}]},
+    "burial": {item: its burial version's name}}. An item is a base recipe from the metal's bars alone; it can be
+    upgraded when the catalogue has its "+ 1"."""
+    global _CATALOGUE
+    if _CATALOGUE is None:
+        import json
+
+        from .. import datapkg
+
+        path = datapkg.path("recipe_catalogue.json")
+        recipes = [r for r in (json.loads(path.read_text())["recipes"] if path.is_file() else [])
+                   if r["skill"] == "Smithing" and "nvil" in (r.get("facility") or "")]
+        outputs = {r["output"] for r in recipes}
+        items: dict[str, list[dict]] = {}
+        burial: dict[str, str] = {}
+        for r in recipes:
+            if len(r["materials"]) != 1:
+                continue
+            (name, qty), = r["materials"]
+            if "Burial" in r["facility"]:
+                burial[name.partition(" + ")[0]] = r["output"]
+            elif name.endswith(" bar") and " + " not in r["output"] and r.get("output_qty", 1) == 1:
+                items.setdefault(name, []).append({"name": r["output"], "bars": qty, "plus": f"{r['output']} + 1" in outputs})
+        _CATALOGUE = {"items": items, "burial": burial}
+    return _CATALOGUE
+
+
+def _items(metal: dict) -> list[dict]:
+    """The metal's forgeable items: the forging data's, then the catalogue's others (no burial-set flag)."""
+    known = {i["name"] for i in metal["items"]}
+    return metal["items"] + [i for i in _from_catalogue()["items"].get(_bar(metal), []) if i["name"] not in known]
+
+
 BURIAL_PROGRESS = 0.5  # of the item's last upgrade (Burial armour page: "half the progress ... the same experience")
 
 
@@ -155,11 +193,12 @@ def _burial_ticks(metal: dict, anvil: _Anvil, s: dict) -> dict[tuple[str, int], 
         return {}
     name = metal["metal"]
     out, pieces = {}, 0.0
-    for item in metal["items"]:
+    named = _from_catalogue()["burial"]  # "Primal off hand warhammer" -> "Primal off hand burial warhammer"
+    for item in _items(metal):
         if not item.get("plus") or not item["name"].startswith(name + " "):
             continue
         progress = item["bars"] * metal["progress"] * s["progress_mult"][top - 1] * BURIAL_PROGRESS
-        out[(f"{name} burial {item['name'][len(name) + 1:]}", 0)] = anvil.ticks(progress)
+        out[(named.get(item["name"]) or f"{name} burial {item['name'][len(name) + 1:]}", 0)] = anvil.ticks(progress)
         if item.get("bs"):
             pieces += progress
     if metal.get("bs_name") and pieces:
@@ -185,7 +224,7 @@ def forging(player: PlayerState, level: int | None = None) -> list[dict]:
         anvil = _anvil(metal, smith, player.level("Firemaking"), method, b, s)
         if table is not None:  # every metal, the ones above the level too: the gatherer times work a level away
             table.update(_burial_ticks(metal, anvil, s))
-            for item in metal["items"]:
+            for item in _items(metal):
                 table.update({(item["name"], k): anvil.ticks(progress)
                               for k, (progress, _, _) in enumerate(_steps(item, metal, s))})
         if smith < metal["level"]:

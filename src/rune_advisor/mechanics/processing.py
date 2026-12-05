@@ -4,7 +4,8 @@ Summoning, Runecrafting, Prayer...) from recipe ticks plus inventory trips.
 A recipe's time per action is its `ticks` (Bucket:Recipe) plus its share of a trip: one trip per
 backpack of materials (stackables take one slot), at a round-trip time set by where the recipe is made
 (FACILITY_PLACE; the times are assumptions in trips.BANK_SECONDS). Recipes without ticks fall back to
-DEFAULT_TICKS and are still capped at the skill's rate (they're flagged unknown).
+the ticks of recipes made the same way (`assumed_ticks`), flagged. A recipe's rate is never clamped to the skill's
+(the user, 2026-12-04: flag, don't cap): one far past it, or on assumed ticks, is named in the plan (`doubts`).
 
 `effective(player, recipe)` applies what changes a recipe's xp or yield for this player:
 - xp outfits, the Wise perk, clan avatar (profile.py);
@@ -26,8 +27,8 @@ from . import data, profile, trips
 
 TICK = 0.6
 DEFAULT_TICKS = 2
-# A recipe computing faster than this many times the skill's rate is taken as a data error (a batch
-# spell recorded as 1 tick per action) and capped at the rate.
+# A recipe this many times the skill's rate is named in the plans that use it (`doubts`). Most are right: one
+# action on costly materials (an artefact restored, a pouch infused), so the supplies are what limit them.
 MAX_OVER_RATE = 2.0
 ALTAR_TICKS = 3  # crafting an inventory at an altar (one action)
 EXALTED_TICKS = 3
@@ -69,11 +70,32 @@ SOUL_CHARGE = {"essence": 4.0, "xp": 220.0 + 10.0, "runes": 12 / 5, "seconds": 6
 HERBLORE_EXTRA = {"Brooch of the Gods": "brooch", "Botanist's amulet": "botanist_amulet"}
 
 
-def capped(rate: float, recipe: dict, skill_rate: float) -> float:
-    """The recipe's rate, or the skill's rate when its ticks are unknown or implausibly fast."""
-    if recipe.get("ticks") is None or rate > MAX_OVER_RATE * skill_rate:
-        return min(rate, skill_rate)
-    return rate
+def doubts(used: list[tuple[dict, float, float]], player: PlayerState | None = None) -> list[str]:
+    """What a plan says about the recipes it leans on, [(recipe, its xp an hour, the skill's rate at that level)]:
+    one line for those whose ticks are assumed, one for those far past the skill's rate. Their rates are used as
+    they are; this is where a wrong one shows."""
+    assumed, fast = {}, {}
+    for recipe, rate, skill_rate in used:
+        if not timed(recipe, player):
+            assumed[recipe["output"]] = assumed_ticks(recipe)
+        if skill_rate and rate > MAX_OVER_RATE * skill_rate:
+            fast[recipe["output"]] = max(fast.get(recipe["output"], 0), rate / skill_rate)
+
+    def listed(d: dict, fmt) -> str:
+        top = sorted(d.items(), key=lambda kv: -kv[1])[:DOUBTS_NAMED]
+        return ", ".join(fmt(k, v) for k, v in top) + (f" and {len(d) - len(top)} more" if len(d) > len(top) else "")
+
+    out = []
+    if assumed:
+        out.append("ASSUMED ticks (not on the recipe's page; taken from recipes made the same way): "
+                   + listed(assumed, lambda k, v: f"{k} ({v:g})"))
+    if fast:
+        out.append("UNCHECKED recipe rates, far past the skill's usual rate (their supplies are what limits them): "
+                   + listed(fast, lambda k, v: f"{k} x{v:.1f}"))
+    return out
+
+
+DOUBTS_NAMED = 4  # recipes named in one flag line
 
 
 def place(recipe: dict) -> str:
@@ -96,7 +118,29 @@ def assumed_ticks(recipe: dict) -> float:
     """Ticks for a recipe whose page gives none: the median of the recipes made the same way (same skill, same
     facility) that do say, else DEFAULT_TICKS. ASSUMED either way (cooking on a range is 4 ticks for every food
     that states it; sweetcorn's page states none)."""
+    if (recipe.get("facility") or "") == ADORNING:
+        return adorning_ticks(recipe)
     return _typical_ticks().get((recipe["skill"], recipe.get("facility") or ""), DEFAULT_TICKS)
+
+
+# Adorning a full + 5 set at a tailor's display (Tailoring page: "similar to creating burial equipment in
+# Smithing"; the recipe's time is "Varies" and no page gives it). ASSUMED to follow burial sets: half the progress
+# of the pieces' last upgrades, in one go. Apex hide: 2,304 ticks of + 5 steps -> 1,152 ticks for 304,128 xp.
+ADORNING = "Tailor's display"
+ADORNING_PROGRESS = 0.5
+ADORNED_XP = ((109, 0.10), (106, 0.05))  # Tailoring page: +5% xp for adorned sets at Crafting 106, +10% at 109
+
+
+def adorning_ticks(recipe: dict) -> float:
+    from ..recommend.catalogue import by_output
+
+    ticks = 0.0
+    for name, qty in recipe["materials"]:
+        if " + " not in name:
+            continue  # the thread
+        last = [r["ticks"] for r in by_output().get(name, ()) if r.get("ticks")]
+        ticks += qty * min(last, default=0.0)
+    return ticks * ADORNING_PROGRESS or DEFAULT_TICKS
 
 
 def _typical_ticks() -> dict[tuple[str, str], float]:
@@ -119,13 +163,20 @@ _TYPICAL: dict[tuple[str, str], float] | None = None
 
 def timed(recipe: dict, player: PlayerState | None = None) -> bool:
     """Whether a recipe's time comes from its page or a model of ours, not from `assumed_ticks`."""
-    if recipe.get("ticks") is not None or recipe.get("kill") or at_altar(recipe):
+    if recipe.get("ticks") or recipe.get("kill") or at_altar(recipe):  # 0 ticks on a page is no time either
         return True
-    if recipe["skill"] == "Smithing" and player is not None and "nvil" in (recipe.get("facility") or ""):
-        from .smithing import step_ticks
+    return forge_ticks(recipe, player) is not None
 
-        return step_ticks(player, recipe["output"]) is not None
-    return False
+
+def forge_ticks(recipe: dict, player: PlayerState | None) -> float | None:
+    """The forging model's ticks for a Smithing recipe worked at an anvil (progress-based: its page has no ticks);
+    also one whose page names no facility but whose item the model forges (off-hand warhammers)."""
+    facility = recipe.get("facility") or ""
+    if recipe["skill"] != "Smithing" or player is None or recipe.get("ticks") or (facility and "nvil" not in facility):
+        return None
+    from .smithing import step_ticks
+
+    return step_ticks(player, recipe["output"])
 
 
 def essence_per_trip(player: PlayerState) -> int:
@@ -168,11 +219,9 @@ def action_seconds(recipe: dict, player: PlayerState | None = None) -> float:
         n = trips.actions_per_inventory(recipe["materials"])
         return (OBELISK_TICKS * TICK + trips.BANK_SECONDS[where]) / n
     ticks = recipe.get("ticks")
-    if ticks is None and skill == "Smithing" and player is not None and "nvil" in (recipe.get("facility") or ""):
+    if (forged := forge_ticks(recipe, player)) is not None:
         # Forging is progress-based (no recipe ticks): the forging model's ticks for this item or "+k" step.
-        from .smithing import step_ticks
-
-        ticks = step_ticks(player, recipe["output"])
+        ticks, where = forged, FACILITY_PLACE["Anvil"]
     ticks = max(ticks or assumed_ticks(recipe), 1)
     n = trips.actions_per_inventory(recipe["materials"])
     return ticks * TICK + trips.BANK_SECONDS[where] / n
@@ -183,6 +232,7 @@ def action_seconds(recipe: dict, player: PlayerState | None = None) -> float:
 # keep the guide's figure, flagged.
 NOT_THE_RECIPE = ("Runespan", "Crafteneering")
 UNMODELLED_OUTPUTS: dict[str, str] = {}  # {product: why the planner can't time it yet}
+SPELL_WORDS = ("telekinetic", "superglass", "lunar", "spell")  # a guide method's name saying it is cast
 GUIDE_AGREES = (0.8, 1.25)  # the planner's own figure within this of the guide's is taken as agreeing
 
 
@@ -227,6 +277,12 @@ def timed_row(row: dict, player: PlayerState) -> dict | None:
         made = [effective(player, r) for r in current(
             [r for r in by_output().get(output, ()) if SKILL_ALIASES.get(r["skill"], r["skill"]) == skill
              and r.get("xp") and not r.get("conversion") and _usable(r, player)], player)]
+        # Like with like: a batch cast from the Lunar book (Telekinetic Grind: a backpack ground in one action) is
+        # another method than the same product made by hand, and the guides rate the two apart.
+        cast = [r for r in made if r.get("lunar")]
+        if cast and len(cast) < len(made):
+            spell = any(w in row["method"].lower() for w in SPELL_WORDS)
+            made = cast if spell else [r for r in made if not r.get("lunar")]
         if not made or not all(timed(r, player) or assumed_ticks(r) for r in made):
             return None
     rated_recipes = [(r["xp"] * 3600 / (action_seconds(r, player) if "seconds" not in r else r["seconds"]), r)
@@ -339,6 +395,10 @@ def effective(player: PlayerState, recipe: dict, for_xp: bool = True) -> dict:
         # Solemn Smith's further 5% from the Artisans' Workshop isn't read.
         xp_mult += (data().get("smithing") or {}).get("burial_set_xp", 0.05)
         notes.append("burial set +5%")
+    if skill == "Crafting" and (r.get("facility") or "") == ADORNING:
+        if bonus := next((b for lvl, b in ADORNED_XP if player.level("Crafting") >= lvl), 0):
+            xp_mult += bonus
+            notes.append(f"adorned set +{bonus:.0%}")
     if at_altar(r) and r["output"] == "Soul rune":
         r = {**r, "materials": [[m, SOUL_CHARGE["essence"] if "essence" in m.lower() else q] for m, q in r["materials"]],
              "xp": SOUL_CHARGE["xp"], "output_qty": SOUL_CHARGE["runes"]}

@@ -22,11 +22,11 @@ from ..drops import tables as drop_tables
 from ..gear import best_style
 from ..models import PlayerState
 from ..boosts import STAFF_RUNES, best_urn, prayer_urn, urns
-from ..mechanics.processing import capped, effective
+from ..mechanics.processing import doubts, effective
 
-# Workbench recipes whose own speed holds (not capped at the skill's rate): restoring is fast and fed by gathering,
-# so the gathering, costed separately, is what limits it (Context._recipe_band_run).
-UNCAPPED_FACILITIES = {"Archaeologist's workbench", "Daemonheim Rewards"}  # recipes whose speed is their own
+# Recipes a gathering band can turn to (Context._recipe_band_run): restoring at the workbench is fed by the band's
+# own excavating, and token boxes by its floors, so the gathering, costed separately, is what limits them.
+FED_BY_GATHERING = {"Archaeologist's workbench", "Daemonheim Rewards"}
 from ..resources import LevelPlan, Resource, ResourcePool, plan_level
 from ..sources.wiki import QuestInfo
 from ..xp import level_at_xp, level_cap, xp_at
@@ -191,6 +191,10 @@ class Context:
     # [unlock_values] in rune_advisor.toml: hours for one unlock by its key (unlocks.py), replacing weight x the above.
     unlock_values: dict[str, float] = field(default_factory=dict)
     _advance_time: object | None = field(default=None, repr=False)  # advance_time.allocation, worked out once
+    # Recipes whose own rate a plan may lean on, for its flags (processing.doubts): {(skill, method label): (recipe,
+    # xp an hour, the skill's rate)} from _recipe_methods, and the bank mix's of the plan being built, by skill.
+    _recipe_doubts: dict = field(default_factory=dict, repr=False)
+    _mix_doubts: dict = field(default_factory=dict, repr=False)
     prefer_exquisite_urns: bool = False  # rune_advisor.toml: exquisite urns whenever they can be made, cost aside
     _urn_options: dict = field(default_factory=dict, repr=False)
     _urn_xp: dict = field(default_factory=dict, repr=False)
@@ -375,6 +379,11 @@ class Context:
             if basis(r) == "quoted" and r["method"] not in said and any(st.startswith(r["method"]) for st in plan.steps):
                 plan.flags.append(f"GUIDE'S figure, not the planner's own: {r['method']} at ~{typical_rate(r):,.0f} xp/h; "
                                   f"unchecked")
+        # Recipes the plan leans on whose own rate is one to check (assumed ticks, far past the skill's rate).
+        leaned = list(self._mix_doubts.pop(skill, []))
+        leaned += [v for (s, label), v in self._recipe_doubts.items()
+                   if s == skill and any(st.startswith(label + ":") for st in plan.steps)]
+        plan.flags += doubts(leaned, self.player)
         from ..mechanics.processing import off_guide
 
         # A rate of the planner's own that the guide disagrees with: one of the two is wrong.
@@ -776,8 +785,8 @@ class Context:
         skill = row_skills(methods[0])[0]
         best = None
         for m in self._recipe_methods(methods, xp):
-            if not m.get("uncapped"):
-                continue  # only recipes whose speed is their own (others are capped at the band's gathering rate)
+            if not m.get("fed_by_gathering"):
+                continue  # only recipes the band's own gathering feeds (FED_BY_GATHERING)
             run = material_run(m, xp, stock, group, self.player.name, self.player.members)
             if run is None:
                 continue
@@ -811,8 +820,9 @@ class Context:
         return best[1] if best else None
 
     def _recipe_methods(self, methods: list[dict], xp: float) -> list[dict]:
-        """Every catalogue recipe for the skill at this level, as pseudo guide rows (speed from ticks,
-        capped at the skill's rate), so an ironman's method can be any recipe that's cheap to gather for."""
+        """Every catalogue recipe for the skill at this level, as pseudo guide rows (speed from its ticks and trips,
+        never clamped: one far past the skill's rate or on assumed ticks is remembered for the plan's flags,
+        Context._recipe_doubts), so an ironman's method can be any recipe that's cheap to gather for."""
         if not methods:
             return []
         skill = row_skills(methods[0])[0]
@@ -833,15 +843,16 @@ class Context:
                     or not _usable(r, self.player):  # Daemonheim recipes: inside a dungeon only, no training
                 continue
             r = effective(self.player, r)
-            free = r.get("facility") in UNCAPPED_FACILITIES
+            fed = r.get("facility") in FED_BY_GATHERING
             rate = r["xp"] * 3600 / _recipe_seconds(r, self.player)
-            rate = rate if free else capped(rate, r, cap)
             if rate < MIN_RATE_SHARE * self.cost.baseline_rate(skill, level):
                 continue
             label = (f"restore what {r['mix']} digs up (workbench)" if r.get("mix")
                      else f"{r['output']} (wiki recipe{', ' + r['boost'] if r.get('boost') else ''})")
+            if not fed and not r.get("mix"):
+                self._recipe_doubts[skill, label] = (r, rate, cap)
             rows.append({"skill": skill, "method": label, "level_min": r["level"],
-                         "xp_per_hour_low": rate, "xp_per_hour_high": None, **({"uncapped": True} if free else {}),
+                         "xp_per_hour_low": rate, "xp_per_hour_high": None, **({"fed_by_gathering": True} if fed else {}),
                          "recipe": {"output": r["output"], "variants": [
                              {"output_qty": 1, "xp": r["xp"] / r["output_qty"], "ticks": r["ticks"],
                               "materials": [[n, q / r["output_qty"]] for n, q in r["materials"]]}]}})
@@ -906,6 +917,7 @@ class Context:
             return
         mix = bank_mix(p, skill, start_xp, grind_xp, lambda lvl: self.cost.rate(skill, lvl), p.group,
                        min_rate=lambda lvl: MIN_RATE_SHARE * self.cost.baseline_rate(skill, lvl))
+        self._mix_doubts[skill] = mix.leaned_on
         rest = grind_xp - mix.xp
         plan.items_used = {k: math.ceil(v) for k, v in mix.used.items()}
         stock = mix.stock if mix.xp else p.holdings
