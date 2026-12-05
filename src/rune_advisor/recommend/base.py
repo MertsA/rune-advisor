@@ -30,7 +30,7 @@ UNCAPPED_FACILITIES = {"Archaeologist's workbench", "Daemonheim Rewards"}  # rec
 from ..resources import LevelPlan, Resource, ResourcePool, plan_level
 from ..sources.wiki import QuestInfo
 from ..xp import level_at_xp, level_cap, xp_at
-from .catalogue import MIN_RATE_SHARE, _recipe_seconds, _usable, bank_mix, catalogue, recipe_level
+from .catalogue import MIN_RATE_SHARE, _recipe_seconds, _usable, bank_mix, catalogue, current, recipe_level
 from .activities import Activities
 from . import gathering
 from .gathering import Gatherer
@@ -368,6 +368,16 @@ class Context:
             note = (f"GUIDE'S figure, not the planner's own: {skill} from {lv} at ~{self.cost.rate(skill, lv):,.0f} "
                     f"xp/h ({what}); unchecked")
             plan.flags.append(note)
+        from ..mechanics.processing import off_guide
+
+        # A rate of the planner's own that the guide disagrees with: one of the two is wrong.
+        names = {self.cost.method(skill, lv) for lv in
+                 {level, *(lv for (s, lv) in self.cost.methods if s == skill and level < lv < target_level)}}
+        for r in self.cost.wiki_rows.get(skill, []):
+            if r["method"] in names and off_guide(r, level):
+                plan.flags.append(f"DISAGREES with the guide: {r['method']}: the planner's ~{typical_rate(r):,.0f} xp/h "
+                                  f"is x{r['guide_ratio']:.2f} the guide's {r['guide_rate']:,.0f} "
+                                  f"({'; '.join(r.get('assumptions') or [])})")
         rows = {r.get("base_method") or r["method"]: r for r in self.over_guide_rows(skill, level, target_level)}
         for twin in self.cost.boosted.get(skill, []):
             if twin.get("over_guide") and any(st.startswith(twin["method"]) or f": {twin['method']} " in st
@@ -724,8 +734,10 @@ class Context:
         # A method that uses nothing up (the guide says no supplies are bought: Het's Oasis flowers) beats a run
         # whose supplies take longer to gather than the slower rate costs. Before 2026-12-04 a recipe method always
         # won: Farming 60 to 99 was limpwurt runs on 27,876 seeds from 1,306 h of skeletal hands.
-        free = [m for m in methods if not m.get("recipe") and m.get("bought_supplies") is False
-                and not m.get("consumes") and typical_rate(m) > 0]
+        # The planner's own rows (simulated, measured) list what they use up as `consumes` or a recipe, so one with
+        # neither uses nothing: a combat spot beats casting teleports on half a million law runes.
+        free = [m for m in methods if not m.get("recipe") and not m.get("consumes") and typical_rate(m) > 0
+                and (m.get("bought_supplies") is False or m.get("basis") in ("simulated", "measured"))]
         if free:
             m = max(free, key=typical_rate)
             if best is None or 1 / typical_rate(m) < best[0]:
@@ -809,8 +821,8 @@ class Context:
         if skill == "Dungeoneering":  # Dragonkin token boxes opened and their tokens traded for xp
             from ..mechanics.dungeoneering import box_recipes
             extra = box_recipes(self.player, level)
-        for r in catalogue() + extra:
-            if r["skill"] != skill or r.get("conversion") or r.get("daemonheim") or r["level"] > level \
+        for r in current([r for r in catalogue() + extra if r["skill"] == skill], self.player):
+            if r.get("conversion") or r.get("daemonheim") or r["level"] > level \
                     or not _usable(r, self.player):  # Daemonheim recipes: inside a dungeon only, no training
                 continue
             r = effective(self.player, r)

@@ -109,7 +109,12 @@ def open_ended(rows: list[dict]) -> list[dict]:
     for r in rows:
         later = [lvl for lvl in starts[method_key(r)] if lvl > r["level_min"]]
         top = min(later) - 1 if later else None
-        out.append(r if r.get("level_max") == top else {**r, "level_max": top})
+        if r.get("level_max") != top:
+            # What the guide gave as the method's last level is kept for the check (guide_check.py): its figure is
+            # for those levels, so a comparison with ours only means something inside them.
+            r = {**r, "level_max": top, **({} if r.get("basis") or r.get("level_max") is None
+                                           else {"guide_level_max": r["level_max"]})}
+        out.append(r)
     return out
 
 
@@ -384,7 +389,11 @@ class CostModel:
                         excluded.append((r["skill"], r["method"], [f"{i} (Treasure Hunter only)" for i in th]))
                     else:
                         kept.append(r)
-                rows = kept
+                # A guide's method that is a recipe is rated by the planner itself (its ticks and trips); the guide's
+                # figure stays on the row for the check only (the user, 2026-12-05: a guide is never a source).
+                from .mechanics.processing import timed_row
+
+                rows = [timed_row(r, player) or r for r in kept]
             # Rows that use something up by the hour (jadinkos needing juju hunter potions) are costed with it, like
             # the consumable-boost twins: kept out of the rate bands, weighed by the material-aware planner.
             for r in rows:

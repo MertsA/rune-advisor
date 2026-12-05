@@ -365,6 +365,8 @@ def guides(player: str, skill: str = typer.Option(None, help="Only this skill"),
     for c in guide_check.ranked(checks)[:top]:
         own = f"{c.own_rate:,.0f} (x{c.ratio:.2f})" if c.own_rate else "no figure"
         mark = "[bold red]sets your rate[/bold red] " if c.sets_rate else "[yellow]guide used[/yellow] " if c.source else ""
+        if c.past_levels and not c.sets_rate and not c.source:
+            continue  # the planner's own figure, compared with a guide figure for levels behind you
         console.print(f"{mark}[bold]{c.skill}[/bold] {c.method} [dim](from {c.level_min})[/dim]: guide {c.guide_rate:,.0f}, "
                       f"planner {own}  [dim]{c.kind}{': ' + c.own if c.own else ''}[/dim]", highlight=False)
 

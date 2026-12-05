@@ -7,8 +7,8 @@ For each method a guide rates, `check` finds the planner's own figure for the sa
 
   "sim"       a simulation of the activity (mechanics/, sim.py) or a measured row: the planner's rate is its own
   "recipe"    the guide's method makes something the recipe catalogue has: the planner's own rate is the recipe's
-              xp over its ticks and bank trips (mechanics/processing.py). The cost model still takes the GUIDE's
-              figure for these rows.
+              xp over its ticks and bank trips (mechanics/processing.timed_row), and that is what the cost model
+              uses; the guide's figure is kept on the row for this check only.
   "anchored"  a combat spot: the sim deals the damage, but the spot's crowd and overhead are backed out of the
               guide's kill rate (combat.anchor_from_guide), so the guide is still a source. The planner's own
               figure here is the fight with no guide in it: one target at a time, a fixed gap between kills.
@@ -38,6 +38,7 @@ class Check:
     own: str = ""  # where that figure comes from
     source: bool = False  # the guide's figure is in the cost model's rows (a rate the planner can use)
     sets_rate: bool = False  # and it is behind the skill's rate at the player's level
+    past_levels: bool = False  # the player is past the levels the guide's figure was for: no agreement expected
 
     @property
     def ratio(self) -> float | None:
@@ -46,18 +47,10 @@ class Check:
 
 
 def _own_recipe(row: dict, skill: str, player) -> tuple[float, str] | None:
-    from .recommend.catalogue import _recipe_seconds, _usable, by_output
-    from .xp import SKILL_ALIASES
+    from .mechanics.processing import timed_row
 
-    output = (row.get("recipe") or {}).get("output")
-    made = [r for r in by_output().get(output, ()) if SKILL_ALIASES.get(r["skill"], r["skill"]) == skill
-            and r.get("xp") and not r.get("conversion") and _usable(r, player)]
-    if not made:
-        return None
-    r = max(made, key=lambda r: r["xp"] / _recipe_seconds(r, player))
-    seconds = _recipe_seconds(r, player)
-    ticks = f"{r['ticks']:g} ticks" if r.get("ticks") is not None else "ticks unknown, 2 assumed"
-    return r["xp"] * 3600 / seconds, f"{output}: {r['xp']:g} xp an action, {seconds:.2f} s with bank trips ({ticks})"
+    own = timed_row(row, player)
+    return (typical_rate(own), f"{own['recipe']['output']}: {own['assumptions'][0]}") if own else None
 
 
 def _own_fight(row: dict, skill: str, player) -> tuple[float, str] | None:
@@ -98,7 +91,13 @@ def check(ctx, all_levels: bool = False) -> list[Check]:
                     and covers(r.get("activity") or r["method"], row["method"])]
             c = Check(skill, row["method"], row["level_min"], rate, "none",
                       source=any(basis(r) == "quoted" and r["method"] == row["method"] for r in mine),
-                      sets_rate=cm.method(skill, level) == row["method"])
+                      sets_rate=cm.method(skill, level) == row["method"],
+                      past_levels=row.get("level_max") is not None and level > row["level_max"])
+            if (mine_timed := next((r for r in mine if r.get("guide_rate") and r["method"] == row["method"]), None)):
+                # Already rated by the planner itself (processing.timed_row): the guide's figure is only the check.
+                c.kind, c.own_rate, c.own = "recipe", typical_rate(mine_timed), "; ".join(mine_timed["assumptions"])
+                out.append(c)
+                continue
             anchored = [r for r in sims if r["method"] == row["method"]
                         and any("guide" in a for a in r.get("assumptions") or [])]
             if anchored:
@@ -123,4 +122,4 @@ def ranked(checks: list[Check]) -> list[Check]:
     def gap(c: Check) -> float:
         return abs(math.log(c.ratio)) if c.ratio else 9.0
 
-    return sorted(checks, key=lambda c: (not c.sets_rate, not c.source, -gap(c), -c.guide_rate))
+    return sorted(checks, key=lambda c: (not c.sets_rate, not c.source, c.past_levels, -gap(c), -c.guide_rate))

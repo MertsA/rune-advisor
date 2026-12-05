@@ -37,7 +37,9 @@ NEVER_CEILING = 0.95
 NEVER_SPAN = 30  # levels from the recipe's level to NEVER_CEILING when burning never stops
 # Where a facility is relative to a bank (assumptions; see trips.BANK_SECONDS).
 FACILITY_PLACE = {
-    "Runecrafting altar": "remote", "Ectofuntus": "remote", "Sawmill": "nearby", "Tanner": "remote",
+    # The Fort Forinthry sawmill has a bank chest beside it (its page: 2 ticks a plank and "roughly 2,800 planks an
+    # hour taking banking into account", i.e. ~2.4 s of banking per 28 logs).
+    "Runecrafting altar": "remote", "Ectofuntus": "remote", "Sawmill": "bank", "Tanner": "remote",
     "Anvil": "nearby", "Burial Anvil": "nearby", "Dragonkin anvil": "nearby", "Obelisk": "nearby",
     "Summoning obelisk": "nearby", "Furniture workbench": "nearby", "Soul forge": "nearby",
     "Creation kiln": "nearby", "Offering cradle": "nearby", "Bone grinder": "remote",
@@ -55,6 +57,15 @@ RUNE_LEVELS = {
     "Flesh rune": [40, 82, 164], "Nature rune": [44, 91, 182], "Law rune": [54, 110, 220],
     "Miasma rune": [60, 120, 180], "Death rune": [65, 131], "Blood rune": [77, 154], "Time rune": [100, 200],
 }
+# Savvy runecrafting (its wiki page; in the game since 29 September 2025, when the Abyss's own xp boost went): extra
+# xp for crafting runes at an altar, by Runecrafting level. Not at the Necromantic Rune Temple's altars, not for
+# unstable essence. (level, bonus), the total at that level.
+SAVVY = [(25, 0.75), (35, 1.5), (60, 2.0), (70, 2.5), (95, 2.75), (105, 3.0)]
+NECROMANCY_RUNES = {"Spirit rune", "Bone rune", "Flesh rune", "Miasma rune"}
+# The Soul altar (Template:Soul rune crafting): essence goes into a charger, 4 essence a charge, 10 xp and 6 seconds
+# a charge (the charger works by itself; it holds 100 essence and the altar 100 charges); binding pays 220 xp a
+# charge and 12 runes per 5 charges. The recipe data's "5 essence, 220 xp, 3 runes" is replaced by one charge.
+SOUL_CHARGE = {"essence": 4.0, "xp": 220.0 + 10.0, "runes": 12 / 5, "seconds": 6.0}
 HERBLORE_EXTRA = {"Brooch of the Gods": "brooch", "Botanist's amulet": "botanist_amulet"}
 
 
@@ -70,12 +81,61 @@ def place(recipe: dict) -> str:
     for key, where in FACILITY_PLACE.items():
         if facility.startswith(key):
             return where
+    if at_altar(recipe):  # "Air altar", "Soul altar"...: every rune altar is a trip from a bank
+        return "remote"
     return "bank"
+
+
+def at_altar(recipe: dict) -> bool:
+    """Essence crafted into runes at a Runecrafting altar (not the staves and orbs ascended at the Ourania one)."""
+    return recipe["skill"] == "Runecraft" and "altar" in (recipe.get("facility") or "").lower() \
+        and any("essence" in name.lower() for name, _ in recipe["materials"])
+
+
+def assumed_ticks(recipe: dict) -> float:
+    """Ticks for a recipe whose page gives none: the median of the recipes made the same way (same skill, same
+    facility) that do say, else DEFAULT_TICKS. ASSUMED either way (cooking on a range is 4 ticks for every food
+    that states it; sweetcorn's page states none)."""
+    return _typical_ticks().get((recipe["skill"], recipe.get("facility") or ""), DEFAULT_TICKS)
+
+
+def _typical_ticks() -> dict[tuple[str, str], float]:
+    global _TYPICAL
+    if _TYPICAL is None:
+        from statistics import median
+
+        from ..recommend.catalogue import catalogue
+
+        seen: dict[tuple[str, str], list[float]] = {}
+        for r in catalogue():
+            if r["skill"] and r.get("ticks") and r.get("xp") and not r.get("conversion"):
+                seen.setdefault((r["skill"], r.get("facility") or ""), []).append(r["ticks"])
+        _TYPICAL = {k: median(v) for k, v in seen.items() if len(v) >= 5}
+    return _TYPICAL
+
+
+_TYPICAL: dict[tuple[str, str], float] | None = None
+
+
+def timed(recipe: dict, player: PlayerState | None = None) -> bool:
+    """Whether a recipe's time comes from its page or a model of ours, not from `assumed_ticks`."""
+    if recipe.get("ticks") is not None or recipe.get("kill") or at_altar(recipe):
+        return True
+    if recipe["skill"] == "Smithing" and player is not None and "nvil" in (recipe.get("facility") or ""):
+        from .smithing import step_ticks
+
+        return step_ticks(player, recipe["output"]) is not None
+    return False
 
 
 def essence_per_trip(player: PlayerState) -> int:
     pouch = max((n for name, n in POUCHES.items() if name in player.holdings), default=0)
     return trips.INVENTORY + pouch
+
+
+def savvy(level: int) -> float:
+    """Savvy runecrafting's xp bonus at a Runecrafting level (0.75 = +75%)."""
+    return max((bonus for at, bonus in SAVVY if level >= at), default=0.0)
 
 
 def runes_per_essence(rune: str, level: int) -> int:
@@ -94,9 +154,12 @@ def action_seconds(recipe: dict, player: PlayerState | None = None) -> float:
         rate = kills_per_hour(player, target) if player is not None else None
         return 3600 / (rate[0] if rate and rate[0] > 0 else ASSUMED_KILLS_PER_HOUR)
     where = place(recipe)
-    if skill == "Runecraft" and "altar" in (recipe.get("facility") or "").lower():
+    if at_altar(recipe):
         per_trip = essence_per_trip(player) if player else trips.INVENTORY
         essence = sum(q for name, q in recipe["materials"] if "essence" in name.lower()) or 1
+        if recipe["output"] == "Soul rune":
+            # The charger and the carrying run side by side: whichever is slower sets the pace.
+            return max(SOUL_CHARGE["seconds"], trips.BANK_SECONDS[where] * essence / per_trip) * essence / SOUL_CHARGE["essence"]
         if any(name == "Exalted essence" for name, _ in recipe["materials"]):
             # Exalted essence is bound one at a time, 3 ticks each (Exalted essence page).
             return EXALTED_TICKS * TICK * essence + trips.BANK_SECONDS[where] * essence / per_trip
@@ -110,9 +173,74 @@ def action_seconds(recipe: dict, player: PlayerState | None = None) -> float:
         from .smithing import step_ticks
 
         ticks = step_ticks(player, recipe["output"])
-    ticks = max(ticks or DEFAULT_TICKS, 1)
+    ticks = max(ticks or assumed_ticks(recipe), 1)
     n = trips.actions_per_inventory(recipe["materials"])
     return ticks * TICK + trips.BANK_SECONDS[where] / n
+
+
+# Guide methods whose recipe is not the whole activity, so the recipe's own time says nothing about them: Runespan
+# nodes are siphoned and Crafteneering gathers its hides on the spot. Matched on the start of the method's name; they
+# keep the guide's figure, flagged.
+NOT_THE_RECIPE = ("Runespan", "Crafteneering")
+UNMODELLED_OUTPUTS: dict[str, str] = {}  # {product: why the planner can't time it yet}
+GUIDE_AGREES = (0.8, 1.25)  # the planner's own figure within this of the guide's is taken as agreeing
+
+
+def timed_row(row: dict, player: PlayerState) -> dict | None:
+    """A guide's method that is a recipe, rated by the planner itself: the recipe's xp for this player over its
+    ticks and trips (action_seconds), for every way the catalogue makes the product. The guide's figure stays on
+    the row as `guide_rate`, for the check only (guide_check.py); `guide_ratio` is ours over the guide's. None when
+    the method isn't a recipe the planner can time (it then keeps the guide's figure)."""
+    from ..cost import typical_rate
+    from ..recommend.catalogue import _usable, by_output, current
+    from ..xp import SKILL_ALIASES
+
+    recipe = row.get("recipe")
+    if not recipe or row.get("basis") or recipe.get("match") == "low" or row["method"].startswith(NOT_THE_RECIPE) \
+            or recipe["output"] in UNMODELLED_OUTPUTS:
+        return None
+    skill = SKILL_ALIASES.get(row["skill"], row["skill"])
+    output = recipe["output"]
+    made, how = None, ""
+    if skill == "Smithing":
+        from .smithing import forged
+
+        if (chain := forged(player, output)) is not None:
+            # A guide's "forging X + 5" is the item made from bars, every upgrade on the way: the forging model's chain.
+            made = [chain]
+            how = f"forged from bars through every upgrade, {chain['ticks']:,.0f} ticks (forging model)"
+    if made is None:
+        made = [effective(player, r) for r in current(
+            [r for r in by_output().get(output, ()) if SKILL_ALIASES.get(r["skill"], r["skill"]) == skill
+             and r.get("xp") and not r.get("conversion") and _usable(r, player)], player)]
+        if not made or not all(timed(r, player) or assumed_ticks(r) for r in made):
+            return None
+    rated = [(r["xp"] * 3600 / (action_seconds(r, player) if "seconds" not in r else r["seconds"]), r) for r in made]
+    rate, best = max(rated, key=lambda t: t[0])
+    if not how:
+        seconds = action_seconds(best, player)
+        how = (f"{best['xp']:g} xp an action, {seconds:.2f} s an action with its share of a "
+               f"{trips.BANK_SECONDS[place(best)]:g} s bank trip (ASSUMED)"
+               + ("" if timed(best, player) else f"; ticks not on its page, {assumed_ticks(best):g} ASSUMED"))
+    guide = typical_rate(row)
+    out = {**row, "xp_per_hour_low": rate, "xp_per_hour_high": None, "basis": "simulated", "source": "recipe timing",
+           "activity": row["method"], "guide_rate": guide, "guide_ratio": rate / guide if guide else None,
+           "level_min": max(row["level_min"], min(r.get("level") or 1 for r in made)),
+           "recipe": {"output": output, "variants": [
+               {"output_qty": r["output_qty"], "xp": r["xp"], "ticks": r.get("ticks"), "materials": r["materials"]}
+               for _, r in rated]},
+           "assumptions": [how]}
+    out.pop("figure", None)
+    return out
+
+
+def off_guide(row: dict, level: int | None = None) -> bool:
+    """A row the planner rates itself whose figure does not agree with the guide's (GUIDE_AGREES): one to chase.
+    `level`: the player's; past the levels the guide's figure was for, the two aren't expected to agree."""
+    ratio = row.get("guide_ratio")
+    if level is not None and (top := row.get("guide_level_max")) is not None and level > top:
+        return False
+    return ratio is not None and not GUIDE_AGREES[0] <= ratio <= GUIDE_AGREES[1]
 
 
 def cooking_success(player: PlayerState, recipe: dict) -> float:
@@ -178,6 +306,18 @@ def effective(player: PlayerState, recipe: dict, for_xp: bool = True) -> dict:
             if profile.has(player, item, f"{item}*") and key in table:
                 out_mult *= 1 + table[key].get("p", 0)
                 notes.append(f"{item} (+{table[key].get('p', 0):.0%} potions)")
+    if skill == "Smithing" and r["output"].endswith(" burial set"):
+        # A set pays 5% more than its pieces buried one by one (Burial armour page; the recipe's xp is the pieces').
+        # Solemn Smith's further 5% from the Artisans' Workshop isn't read.
+        xp_mult += (data().get("smithing") or {}).get("burial_set_xp", 0.05)
+        notes.append("burial set +5%")
+    if at_altar(r) and r["output"] == "Soul rune":
+        r = {**r, "materials": [[m, SOUL_CHARGE["essence"] if "essence" in m.lower() else q] for m, q in r["materials"]],
+             "xp": SOUL_CHARGE["xp"], "output_qty": SOUL_CHARGE["runes"]}
+        notes.append("one charge: 4 essence, 10 xp charging + 220 binding (the 10 ASSUMED boosted like the 220)")
+    if at_altar(r) and r["output"] not in NECROMANCY_RUNES and (bonus := savvy(player.level("Runecraft"))):
+        xp_mult += bonus
+        notes.append(f"Savvy runecrafting +{bonus:.0%}")
     if skill == "Runecraft" and r["output"] in RUNE_LEVELS and r["output_qty"] == 1:
         out_mult *= runes_per_essence(r["output"], player.level("Runecraft"))
     if skill == "Smithing" and r["output"].endswith(" bar") and not any(m.endswith(" bar") for m, _ in r["materials"]):

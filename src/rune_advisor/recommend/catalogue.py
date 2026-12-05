@@ -187,7 +187,45 @@ def catalogue() -> list[dict]:
     out += shop_recipes() + arc_recipes()  # reward shops: N of a currency -> the item (currencies.py earns it)
     out += collection_recipes()  # Archaeology collections: artefacts -> chronotes and repeat rewards
     out = [cast_enchant(r) for r in out]
+    out = _waits_folded(out)
     return out + decant_recipes(out) + augment_recipes(out)
+
+
+# A step that is a wait, not work: the product forms by itself from what the step before made, in the backpack or
+# the bank (Unfermented wine page: grapes on a jug of water is the action, 1 tick; the wine then ferments by itself
+# and pays its 200 xp, "time begins after the last unfermented wine is brewed"). {product: what it forms from}.
+WAITED_FOR = {"Jug of wine": "Unfermented wine"}
+
+
+def _waits_folded(recipes: list[dict]) -> list[dict]:
+    """A waited-for product is made by the step before it: that step's materials and time, both steps' xp."""
+    made = {r["output"]: r for r in recipes if r["output"] in WAITED_FOR.values() and r.get("xp") is not None}
+    out = []
+    for r in recipes:
+        step = made.get(WAITED_FOR.get(r["output"], ""))
+        if step and [m for m, _ in r["materials"]] == [step["output"]]:
+            r = {**r, "materials": step["materials"], "xp": r["xp"] + step["xp"], "ticks": step.get("ticks"),
+                 "facility": step.get("facility"), "waited": r.get("ticks")}
+        out.append(r)
+    return out
+
+
+def current(recipes: list[dict], player: PlayerState) -> list[dict]:
+    """Recipes as the game runs them at the player's levels. The same product from the same materials at the same
+    place listed at several levels is one action that improves with the level (a primal extract fills 1 / 2 / 3
+    vials from one pulp at Herblore 90 / 102 / 112): only the highest the player has reached applies."""
+    groups: dict[tuple, list[dict]] = {}
+    for r in recipes:
+        groups.setdefault((r["skill"], r["output"], frozenset(m for m, _ in r["materials"]), r.get("facility") or ""),
+                          []).append(r)
+    out = []
+    for group in groups.values():
+        levels = {r["level"] for r in group}
+        reached = [lv for lv in levels if lv <= player.level(group[0]["skill"])] if group[0]["skill"] else []
+        if len(levels) > 1 and reached:
+            group = [r for r in group if r["level"] == max(reached)]
+        out += group
+    return out
 
 
 @cache
@@ -379,8 +417,9 @@ def bank_mix(player: PlayerState, skill: str, start_xp: float, xp_needed: float,
     for mate in (group or {}).values():
         for name, n in mate.items():
             stock[name] = stock.get(name, 0) + n
-    recipes = [effective(player, r) for r in catalogue()
-               if r["skill"] == skill and not r.get("conversion") and not r.get("daemonheim") and _usable(r, player)]
+    recipes = [effective(player, r) for r in current(
+        [r for r in catalogue()
+         if r["skill"] == skill and not r.get("conversion") and not r.get("daemonheim") and _usable(r, player)], player)]
     mix, xp, remaining = BankMix(recipient=player.name), start_xp, xp_needed
     gems = spirit_gem_charges(own) if skill == "Summoning" else 0
     prif = (q := player.quests.get("Plague's End")) is not None and q.done

@@ -144,6 +144,29 @@ def _steps(item: dict, metal: dict, s: dict) -> list[tuple[float, float, int]]:
     return chain
 
 
+BURIAL_PROGRESS = 0.5  # of the item's last upgrade (Burial armour page: "half the progress ... the same experience")
+
+
+def _burial_ticks(metal: dict, anvil: _Anvil, s: dict) -> dict[tuple[str, int], float]:
+    """Ticks to turn a fully upgraded item into its burial version, and the five armour pieces into a burial set:
+    half the progress of the item's last upgrade; a set is one operation with the sum of its pieces' progress."""
+    top = int(metal.get("max") or 0)
+    if not metal.get("burial") or not top:
+        return {}
+    name = metal["metal"]
+    out, pieces = {}, 0.0
+    for item in metal["items"]:
+        if not item.get("plus") or not item["name"].startswith(name + " "):
+            continue
+        progress = item["bars"] * metal["progress"] * s["progress_mult"][top - 1] * BURIAL_PROGRESS
+        out[(f"{name} burial {item['name'][len(name) + 1:]}", 0)] = anvil.ticks(progress)
+        if item.get("bs"):
+            pieces += progress
+    if metal.get("bs_name") and pieces:
+        out[(metal["bs_name"], 0)] = anvil.ticks(pieces)
+    return out
+
+
 def forging(player: PlayerState, level: int | None = None) -> list[dict]:
     """Per metal, its best base item: {metal, item, bars, items_per_hour, xp_per_hour, bar, level}."""
     s = data().get("smithing") or {}
@@ -157,15 +180,20 @@ def forging(player: PlayerState, level: int | None = None) -> list[dict]:
     table = _step_table(level, player.level("Firemaking"), _profile_key(player)) if level == player.level("Smithing") else None
     out = []
     for metal in s.get("metals", []):
-        if metal.get("smelting_only") or smith < metal["level"] or not metal.get("items") or not metal.get("progress"):
+        if metal.get("smelting_only") or not metal.get("items") or not metal.get("progress"):
             continue
         anvil = _anvil(metal, smith, player.level("Firemaking"), method, b, s)
+        if table is not None:  # every metal, the ones above the level too: the gatherer times work a level away
+            table.update(_burial_ticks(metal, anvil, s))
+            for item in metal["items"]:
+                table.update({(item["name"], k): anvil.ticks(progress)
+                              for k, (progress, _, _) in enumerate(_steps(item, metal, s))})
+        if smith < metal["level"]:
+            continue
         best = None
         for item in metal["items"]:
             chain = _steps(item, metal, s)
             each = [anvil.ticks(progress) for progress, _, _ in chain]
-            if table is not None:
-                table.update({(item["name"], k): t for k, t in enumerate(each)})
             ticks = sum(each)
             xp = sum(x for _, x, _ in chain) * xp_mult
             per_hour = TICKS_PER_HOUR / ticks
@@ -176,6 +204,30 @@ def forging(player: PlayerState, level: int | None = None) -> list[dict]:
         if best:
             out.append(best)
     return out
+
+
+def forged(player: PlayerState, item: str) -> dict | None:
+    """An upgraded item ("Elder rune platebody + 5") as one recipe from bars, every step on the way: its xp, ticks,
+    seconds and bars for this player; None for anything else (a base item, a burial item, another skill's)."""
+    base, _, k = item.partition(" + ")
+    if not k.isdigit():
+        return None
+    s = data().get("smithing") or {}
+    for metal in s.get("metals", []):
+        found = next((i for i in metal.get("items") or [] if i["name"] == base and i.get("plus")), None)
+        if found is None or int(k) > int(metal.get("max") or 0) or not metal.get("progress"):
+            continue
+        ticks = [step_ticks(player, base if n == 0 else f"{base} + {n}") for n in range(int(k) + 1)]
+        if any(t is None for t in ticks):
+            return None
+        chain = _steps(found, metal, s)[:int(k) + 1]
+        from .. import traits
+        refund = 1 - traits.EFFICIENCY_REFUND if traits.has(player, "efficiency") else 1.0
+        xp = sum(x for _, x, _ in chain) * (1 + profile.profile(player, "Smithing", "hammer").xp_bonus)
+        return {"skill": "Smithing", "output": item, "output_qty": 1, "level": metal["level"], "xp": xp,
+                "ticks": sum(ticks), "seconds": sum(ticks) * 0.6,
+                "materials": [[_bar(metal), sum(n for _, _, n in chain) * refund]], "facility": "Anvil"}
+    return None
 
 
 # Fortune on the hammer: 0.1% double bars a rank (Smithing page, "Double bar chance"; 0.11% on a level-20 tool, not read).
