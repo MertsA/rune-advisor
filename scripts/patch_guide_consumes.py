@@ -19,6 +19,12 @@ CONSUMES = {
     # level 60 account with no ranged weapon reached 99 Ranged in 20 hours.
     ("Ranged", "Abyss (red chinchompa)"): ({"Red chinchompa": 1500},
                                            "one thrown per 4-tick attack, unbroken combat ASSUMED"),
+    # The guide's 200,000-550,000 xp an hour is 4,000 gems an hour at both ends (sapphires at 50 xp, dragonstones
+    # at 137.5). The row's middle figure is taken as half rubies, half diamonds (96.25 xp a gem, ASSUMED). Without
+    # this the uncut gems were free and the row set the Crafting rate; the user, 2026-12-05: the xp an hour is
+    # real, but mining the gems takes longer than the cutting pays.
+    ("Crafting", "Cutting gems"): ({"Uncut ruby": 2000, "Uncut diamond": 2000},
+                                   "4,000 gems an hour from the guide's range; the ruby / diamond mix ASSUMED"),
 }
 
 
