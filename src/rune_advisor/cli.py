@@ -346,6 +346,30 @@ def gaps(player: str, items: list[str] = typer.Argument(None, help="Items to pla
 
 
 @app.command()
+def guides(player: str, skill: str = typer.Option(None, help="Only this skill"),
+           top: int = typer.Option(40, "-n"), all_levels: bool = typer.Option(False, help="Methods above your level too"),
+           plugin: bool = True, beta: bool = BETA_OPT, plugin_only: bool = PLUGIN_ONLY_OPT,
+           snapshot: Path = SNAPSHOT_OPT, f2p: bool = F2P_OPT, group: list[str] = GROUP_OPT):
+    """The training guides against the planner's own figures: where a guide's rate is still what the planner uses
+    (it should be a check, never a source), and where the two disagree. The ones your rates rest on first."""
+    from . import guide_check
+
+    ctx = _ctx(player, plugin, beta, plugin_only, snapshot, f2p, group)
+    checks = [c for c in guide_check.check(ctx, all_levels) if skill is None or c.skill.lower() == skill.lower()]
+    words = {"none": "nothing of the planner's own", "anchored": "combat spots anchored to the guide's kill rate",
+             "recipe": "recipes the planner can time itself", "sim": "simulated or measured"}
+    for kind in guide_check.KINDS:
+        of = [c for c in checks if c.kind == kind]
+        console.print(f"{len(of):4} {words[kind]}  [dim]({sum(c.source for c in of)} still take the guide's figure, "
+                      f"{sum(c.sets_rate for c in of)} set one of your rates)[/dim]", highlight=False)
+    for c in guide_check.ranked(checks)[:top]:
+        own = f"{c.own_rate:,.0f} (x{c.ratio:.2f})" if c.own_rate else "no figure"
+        mark = "[bold red]sets your rate[/bold red] " if c.sets_rate else "[yellow]guide used[/yellow] " if c.source else ""
+        console.print(f"{mark}[bold]{c.skill}[/bold] {c.method} [dim](from {c.level_min})[/dim]: guide {c.guide_rate:,.0f}, "
+                      f"planner {own}  [dim]{c.kind}{': ' + c.own if c.own else ''}[/dim]", highlight=False)
+
+
+@app.command()
 def estimates(player: str, items: list[str] = typer.Argument(None, help="Items to plan (default: every track's goals)"),
               top: int = typer.Option(25, "-n"),
               plugin: bool = True, beta: bool = BETA_OPT, plugin_only: bool = PLUGIN_ONLY_OPT,

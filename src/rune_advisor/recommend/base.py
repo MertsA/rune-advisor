@@ -352,8 +352,22 @@ class Context:
         names = {cost.method(skill, lv) for lv in starts}
         return [r for r in cost.wiki_rows.get(skill, []) if r.get("over_guide") and r["method"] in names]
 
+    def guide_bands(self, skill: str, level: int, target_level: int) -> list[tuple[int, str]]:
+        """(level, what sets the rate) for each stretch of `skill` from `level` to `target_level` whose rate is a
+        guide's quoted figure: nothing of the planner's own stands behind it (guide_check.py; the user, 2026-12-05:
+        the guide is a check on the planner, never a source)."""
+        cost = self.cost
+        keys = sorted(lv for (s, lv) in cost.methods if s == skill)
+        first = max((lv for lv in keys if lv <= level), default=None)
+        return [(max(lv, level), cost.methods[skill, lv]) for lv in keys
+                if (lv == first or level < lv < target_level) and cost.band_basis.get((skill, lv)) == "quoted"]
+
     def _flag_rates(self, plan: LevelPlan, skill: str, level: int, target_level: int) -> None:
         """Say in the plan which of its rates are flagged: its bands' methods, and the consumable twins its steps name."""
+        for lv, what in self.guide_bands(skill, level, target_level):
+            note = (f"GUIDE'S figure, not the planner's own: {skill} from {lv} at ~{self.cost.rate(skill, lv):,.0f} "
+                    f"xp/h ({what}); unchecked")
+            plan.flags.append(note)
         rows = {r.get("base_method") or r["method"]: r for r in self.over_guide_rows(skill, level, target_level)}
         for twin in self.cost.boosted.get(skill, []):
             if twin.get("over_guide") and any(st.startswith(twin["method"]) or f": {twin['method']} " in st
