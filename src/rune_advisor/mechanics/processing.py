@@ -22,6 +22,7 @@ the ticks of recipes made the same way (`assumed_ticks`), flagged. A recipe's ra
 
 from __future__ import annotations
 
+from .. import travel
 from ..models import PlayerState
 from . import data, profile, trips
 
@@ -96,6 +97,23 @@ def doubts(used: list[tuple[dict, float, float]], player: PlayerState | None = N
 
 
 DOUBTS_NAMED = 4  # recipes named in one flag line
+
+
+def trip_seconds(recipe: dict, player: PlayerState | None, where: str | None = None,
+                 forged: bool = False) -> tuple[float, str]:
+    """A recipe's bank round trip in seconds and how it was had: the travel table's quickest measured trip from a
+    facility of the recipe's kind the player can reach (travel.bank_trip), else trips.BANK_SECONDS for its kind of
+    place (ASSUMED). Recipes made anywhere keep the bank-chest time."""
+    where = where or place(recipe)
+    kinds = travel.facility_kinds(recipe) or (["anvil"] if forged else None)
+    if player is not None and kinds and (t := travel.bank_trip(kinds, player)) is not None:
+        return t.seconds, t.how
+    return trips.BANK_SECONDS[where], f"{trips.BANK_SECONDS[where]:g} s bank trip (ASSUMED)"
+
+
+def trip_note(recipe: dict, player: PlayerState | None) -> str:
+    forged = forge_ticks(recipe, player) is not None
+    return trip_seconds(recipe, player, FACILITY_PLACE["Anvil"] if forged else None, forged)[1]
 
 
 def place(recipe: dict) -> str:
@@ -205,26 +223,29 @@ def action_seconds(recipe: dict, player: PlayerState | None = None) -> float:
         rate = kills_per_hour(player, target) if player is not None else None
         return 3600 / (rate[0] if rate and rate[0] > 0 else ASSUMED_KILLS_PER_HOUR)
     where = place(recipe)
+    if (forged := forge_ticks(recipe, player)) is not None:
+        where = FACILITY_PLACE["Anvil"]
+    trip, _ = trip_seconds(recipe, player, where, forged is not None)
     if at_altar(recipe):
         per_trip = essence_per_trip(player) if player else trips.INVENTORY
         essence = sum(q for name, q in recipe["materials"] if "essence" in name.lower()) or 1
         if recipe["output"] == "Soul rune":
             # The charger and the carrying run side by side: whichever is slower sets the pace.
-            return max(SOUL_CHARGE["seconds"], trips.BANK_SECONDS[where] * essence / per_trip) * essence / SOUL_CHARGE["essence"]
+            return max(SOUL_CHARGE["seconds"], trip * essence / per_trip) * essence / SOUL_CHARGE["essence"]
         if any(name == "Exalted essence" for name, _ in recipe["materials"]):
             # Exalted essence is bound one at a time, 3 ticks each (Exalted essence page).
-            return EXALTED_TICKS * TICK * essence + trips.BANK_SECONDS[where] * essence / per_trip
-        return (ALTAR_TICKS * TICK + trips.BANK_SECONDS[where]) * essence / per_trip
+            return EXALTED_TICKS * TICK * essence + trip * essence / per_trip
+        return (ALTAR_TICKS * TICK + trip) * essence / per_trip
     if skill == "Summoning" and "belisk" in (recipe.get("facility") or "") and (recipe.get("ticks") or 1) <= 1:
         n = trips.actions_per_inventory(recipe["materials"])
-        return (OBELISK_TICKS * TICK + trips.BANK_SECONDS[where]) / n
+        return (OBELISK_TICKS * TICK + trip) / n
     ticks = recipe.get("ticks")
-    if (forged := forge_ticks(recipe, player)) is not None:
+    if forged is not None:
         # Forging is progress-based (no recipe ticks): the forging model's ticks for this item or "+k" step.
-        ticks, where = forged, FACILITY_PLACE["Anvil"]
+        ticks = forged
     ticks = max(ticks or assumed_ticks(recipe), 1)
     n = trips.actions_per_inventory(recipe["materials"])
-    return ticks * TICK + trips.BANK_SECONDS[where] / n
+    return ticks * TICK + trip / n
 
 
 # Guide methods whose recipe is not the whole activity, so the recipe's own time says nothing about them: Runespan
@@ -291,7 +312,7 @@ def timed_row(row: dict, player: PlayerState) -> dict | None:
     if not how:
         seconds = action_seconds(best, player)
         how = (f"{best['xp']:g} xp an action, {seconds:.2f} s an action with its share of a "
-               f"{trips.BANK_SECONDS[place(best)]:g} s bank trip (ASSUMED)"
+               f"{trip_note(best, player)}"
                + ("" if timed(best, player) else f"; ticks not on its page, {assumed_ticks(best):g} ASSUMED"))
     return rated(row, rate, output, [
         {"output_qty": r["output_qty"], "xp": r["xp"], "ticks": r.get("ticks"), "materials": r["materials"]}
