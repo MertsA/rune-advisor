@@ -340,7 +340,32 @@ class Context:
             plan.steps.append(f"carry {math.ceil(n):,} {pu.name}s: +{xp:,.0f} Prayer xp from the kills' ashes")
         if plan.hours and (side := self.side_option(skill, p.level(skill))):
             plan.steps.append(side)
+        if plan.grind_hours:
+            self._flag_rates(plan, skill, p.level(skill), target_level)
         return plan
+
+    def over_guide_rows(self, skill: str, level: int, target_level: int) -> list[dict]:
+        """Rows that set `skill`'s rate somewhere from `level` to `target_level` and are rated past the guide's kill
+        rate (combat.OVER_GUIDE_FLAG; the sim isn't held to the guide, so these are the figures to check)."""
+        cost = self.cost
+        starts = {level, *(lv for (s, lv) in cost.methods if s == skill and level < lv < target_level)}
+        names = {cost.method(skill, lv) for lv in starts}
+        return [r for r in cost.wiki_rows.get(skill, []) if r.get("over_guide") and r["method"] in names]
+
+    def _flag_rates(self, plan: LevelPlan, skill: str, level: int, target_level: int) -> None:
+        """Say in the plan which of its rates are flagged: its bands' methods, and the consumable twins its steps name."""
+        rows = {r.get("base_method") or r["method"]: r for r in self.over_guide_rows(skill, level, target_level)}
+        for twin in self.cost.boosted.get(skill, []):
+            if twin.get("over_guide") and any(st.startswith(twin["method"]) or f": {twin['method']} " in st
+                                              for st in plan.steps):
+                rows[twin.get("base_method") or twin["method"]] = twin
+        for r in rows.values():
+            said = next((a for a in r.get("assumptions") or [] if a.startswith("ASSUMED rate: ")), None)
+            note = f"ASSUMED rate: {r['method']}: " + (
+                said.removeprefix("ASSUMED rate: ") if said else
+                f"x{r['over_guide']:.2f} the guide's kills an hour (the sim's figure, unchecked)")
+            plan.steps.append(note)
+            plan.flags.append(note)
 
     STATION_PASSES = 8  # bisection steps for a station's window
 
@@ -1047,6 +1072,7 @@ class Context:
             plan.steps = [s for s in plan.steps if not s.startswith("then train Hitpoints")]
             plan.steps.append(f"train {source} (~{source_rate:,.0f} xp/h): ~{combat_xp_needed / source_rate:.1f}h, "
                               f"+{combat_xp_needed:,.0f} {source} xp on the side")
+            self._flag_rates(plan, source, p.level(source), p.level(source) + 1)
         return plan
 
 

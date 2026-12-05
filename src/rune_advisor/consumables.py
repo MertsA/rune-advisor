@@ -290,6 +290,7 @@ def combat_rows(player: PlayerState) -> list[dict]:
             rows.append({
                 **base, "method": f"{base['method']} with {label}", "xp_per_hour": r["xp_per_hour"],
                 "kills_per_hour": r.get("kills_per_hour"), "sustained": r.get("sustained"),
+                "over_guide": r.get("over_guide"),
                 "consumes": consumes, "boost": label, "combat_potion": potion[0],
                 "assumptions": list(r.get("assumptions") or []) + [
                     f"{potion[0]}: a dose every {60 / potion[1]:.0f} min, ~{potion[1] / doses:.1f} {item} an hour, made "

@@ -174,6 +174,8 @@ def custom_row(m: dict) -> dict:
             **({"whole_skill": True} if m.get("whole_skill") else {}),
             # Consumable-boost twins (consumables.boosted_rows): what the boost uses up per hour, and its label.
             **({"consumes": dict(m["consumes"]), "boost": m.get("boost")} if m.get("consumes") else {}),
+            # A combat spot rated past the guide's kill rate (combat.OVER_GUIDE_FLAG): how many times, to flag it.
+            **({"over_guide": m["over_guide"]} if m.get("over_guide") else {}),
             # A combat spot's twin with a potion made for it (consumables.combat_rows).
             **({"combat_potion": m["combat_potion"]} if m.get("combat_potion") else {}),
             # Measured attention (radv session): game actions per hour and the median gap between inputs.

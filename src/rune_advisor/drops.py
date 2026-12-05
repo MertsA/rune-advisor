@@ -144,7 +144,8 @@ def kills_per_hour(row: dict, skill: str, xp_per_hour: float) -> float | None:
     if not xps or (skill != "Slayer" and skill not in COMBAT_STYLES):
         return None
     kph = xp_per_hour / (sum(xps) / len(xps))
-    return kph if kph <= MAX_KILLS_PER_HOUR else None
+    # A simulated row's xp is its kills x the monster's xp: nothing to doubt in the division, however many kills.
+    return kph if kph <= MAX_KILLS_PER_HOUR or row.get("basis") == "simulated" else None
 
 
 # Kills per hour on a monster the guides don't cover: single targets are limited by respawns.

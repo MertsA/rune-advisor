@@ -214,7 +214,9 @@ def method_rows(player: PlayerState, rows: list[dict]) -> list[dict]:
     for r in rows:
         skills = row_skills(r)
         skill = r["skill"] if r["skill"] in GUIDE_STYLE else skills[0]
-        if r.get("level_min", 1) > player.level(skills[0]):
+        # The row's own band in its skill: a guide's row for levels 80-90 is not what a level 100 fights at (the
+        # same spot's later row is; unbounded above, the earlier row's rate against its weaker guide setup won).
+        if r.get("level_min", 1) > player.level(skills[0]) or (r.get("level_max") or 999) < player.level(skills[0]):
             continue
         try:
             rate = typical_rate(r) if r.get("xp_per_hour") is None else float(r["xp_per_hour"])
@@ -249,9 +251,10 @@ def method_rows(player: PlayerState, rows: list[dict]) -> list[dict]:
             assumptions.append("the method's xp/h taken as base xp (outfit bonuses add no item xp: a little high)")
         if setup.tool_assumed:
             assumptions.append(f"a {setup.tool_assumed} to make first (Invention {TOOL_LEVEL})")
+        assumptions += [a for a in r.get("assumptions") or [] if a.startswith("ASSUMED rate: ")]  # its spot's flag
         side = {skills[0]: rate}  # a "Melee" row trains one of Attack/Strength/Defence at a time: count it once
         # The twin's band is the Invention level (siphons from 27); the base method's own level was checked above.
         out.append(row("Invention", f"{r['method']} with augmented {setup.describe()}", SIPHON_LEVEL, None, inv_rate, side_xp=side, assumptions=assumptions,
                        activity=r.get("activity") or r["method"], base_method=r["method"], base_skill=skill,
-                       **{key: r[key] for key in ("kills_per_hour", "drop_sources", "requirements") if r.get(key)}))
+                       **{key: r[key] for key in ("kills_per_hour", "drop_sources", "requirements", "over_guide") if r.get(key)}))
     return out

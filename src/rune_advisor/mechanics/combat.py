@@ -705,15 +705,26 @@ def anchor_from_guide(name: str, guide_kph: float, level: int, style: str, gear:
     return (per_kill - kill, 1.0) if per_kill >= kill else (0.0, kill / per_kill)
 
 
-# A guide's rate already reflects a good setup and the spot's spawns: better gear doesn't beat it by much.
-MAX_OVER_GUIDE = 1.1
+# A guide's rate reflects a good setup and the spot's spawns, and the sim's rate at a guide's spot was held to 1.1 x
+# it until 2026-12-04. The user: that hid the model's errors behind a figure that looked reasonable. A rate past
+# this multiple of the guide's is now kept as the sim gives it and flagged: `over_guide` on the row, an "ASSUMED
+# rate" line in its assumptions, in the plans that use it and in `radv estimates`. Nothing limits it but the kill
+# time and the guide-derived overhead, so where spawns are the real limit the figure is too high: those are the
+# errors to find.
+OVER_GUIDE_FLAG = 1.1
 
 
-def anchored_kph(player_dps: float, life_points: float, overhead: float, aoe: float, guide_kph: float) -> float:
-    if player_dps <= 0:
-        return 0.0
-    seconds = (life_points / player_dps) / aoe + overhead
-    return min(3600 / seconds, MAX_OVER_GUIDE * guide_kph)
+def over_guide(kph: float, guide_kph: float | None) -> float | None:
+    """How many times the guide's kill rate a rate is, when that is past OVER_GUIDE_FLAG; None when it isn't (or
+    there is no guide rate to hold it against)."""
+    if not guide_kph or kph <= OVER_GUIDE_FLAG * guide_kph:
+        return None
+    return kph / guide_kph
+
+
+def over_guide_note(ratio: float, kph: float, where: str = "") -> str:
+    return (f"ASSUMED rate: {where + ': ' if where else ''}{kph:,.0f} kills an hour, x{ratio:.2f} the guide's "
+            f"{kph / ratio:,.0f} (the sim's figure, unchecked: spawns may not keep up)")
 
 
 def spot_upkeep(player: PlayerState, name: str, m: dict, style: str, d: float, kph: float, aoe: float = 1.0,
@@ -734,7 +745,7 @@ def spot_upkeep(player: PlayerState, name: str, m: dict, style: str, d: float, k
 
 
 def best_buffed(player: PlayerState, name: str, m: dict, style: str, overhead: float, aoe: float,
-                guide_kph: float | None = None, on_task: bool = False):
+                on_task: bool = False):
     """(kills/h before upkeep, DPS, sustain.Upkeep or None, Buff) for the way of fighting `m` in `style` that kills
     most once upkeep is counted: a damage prayer and a potion are used where the kills they add outweigh the prayer
     potions and backpack slots they take. `on_task`: with the player's Slayer helmet (kills for an assignment)."""
@@ -744,7 +755,7 @@ def best_buffed(player: PlayerState, name: str, m: dict, style: str, overhead: f
         if d <= 0:
             continue
         seconds = (m["life_points"] / d) / aoe + overhead
-        kph = min(3600 / seconds, MAX_OVER_GUIDE * guide_kph) if guide_kph else 3600 / seconds
+        kph = 3600 / seconds
         keep = spot_upkeep(player, name, m, style, d, kph, aoe, overhead, buff)
         net = kph * (keep.uptime if keep is not None else 1.0)
         if best is None or net > best[0] * 1.001:  # a tie goes to the simpler way
@@ -812,7 +823,7 @@ def method_rows(player: PlayerState) -> list[dict]:
         # Staying alive there (sustain.py): a spot the player doesn't out-heal loses time to bank trips. A damage
         # prayer and a potion are on where they pay for their own upkeep.
         # Slayer xp only comes on assignment: those rows have the Slayer helmet's bonus.
-        fought = best_buffed(player, src, m, used, overhead, aoe, guide_kph, on_task=skill == "Slayer")
+        fought = best_buffed(player, src, m, used, overhead, aoe, on_task=skill == "Slayer")
         if fought is None:
             continue
         kph, _d, keep, buff = fought
@@ -820,15 +831,18 @@ def method_rows(player: PlayerState) -> list[dict]:
             kph *= keep.uptime
         how = f"~{aoe:.1f} targets per kill time (AoE, from the guide)" if aoe > 1 else \
             f"{overhead:.0f}s overhead per kill (from the guide)"
+        over = over_guide(kph, guide_kph)
         rows.append(row(skill, g_row["method"], g_row["level_min"], g_row.get("level_max"), kph * per_kill,
                         requirements=g_row.get("requirements", ""), drop_sources=g_row.get("drop_sources"),
                         assumptions=[how, "your Revolution bar simulated ability by ability; "
                                           "guide gear = " + (g_row.get("guide_gear")
                                                              or f"tier {min(g_row['level_min'], REF_MAX_TIER)}"),
                                      *([keep.describe()] if keep is not None else []),
-                                     *(u for u in buff.using if "on assignment" in u)],
+                                     *(u for u in buff.using if "on assignment" in u),
+                                     *([over_guide_note(over, kph)] if over else [])],
                         sustained=keep.sustainable if keep is not None else None,
                         activity=g_row["method"], kills_per_hour=kph,
+                        **({"over_guide": round(over, 2)} if over else {}),
                         **({"potion": list(buff.potion)} if buff.potion else {}),
                         # A best-case guide figure (Slayer's per-task maxima) stays one when re-rated.
                         figure=g_row.get("figure", "typical")))

@@ -296,6 +296,8 @@ class LevelPlan:
     materials_short: dict[str, int] = field(default_factory=dict)
     # Urn payouts during the grind (boosts.best_urn): like bonus xp, the grind is that much shorter in actions.
     urn_xp: float = 0.0
+    # Rates the plan leans on that are flagged for checking (a combat spot past the guide's kill rate): also in steps.
+    flags: list[str] = field(default_factory=list)
 
 
 def plan_level(cost, pool: ResourcePool | None, skill: str, current_xp: int, current_level: int,

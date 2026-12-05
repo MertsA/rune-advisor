@@ -70,6 +70,7 @@ CONTRACTS = {"Crawling hands": ("Crawling hand", 3.9, TOWER), "Banshees": ("Bans
              "Kal'gerion demons": ("Kal'gerion demon", 300.0, WILDERNESS)}
 CONTRACT_DUNGEONEERING = {"Kal'gerion demons": 90}
 CONTRACT_XP = 1.2
+GUIDE_COMBAT_LEVEL = 99  # ASSUMED: the combat level the Slayer guide's best-case figures are for
 MAX_GUIDE_KILLS = 1500.0  # kills an hour above this aren't believed (drops.py's rule): "Greater demons (Berserkers)" gave 8,000
 # Drops that only fall on assignment and that a player without a full Slayer helmet wants: {item: assignment}.
 TASK_ONLY_WANTS = {"Hexcrest": "Jungle strykewyrms", "Focus sight": "Desert strykewyrms"}
@@ -119,6 +120,7 @@ class TaskRate:
     sustained: bool | None = None
     book_xp_per_kill: float = 0.0  # a special Slayer contract's combat training book
     contract: str = ""  # where the contract's kills are made
+    over_guide: float | None = None  # x the guide's kill rate at the monster, when past combat.OVER_GUIDE_FLAG
 
     @property
     def xp_per_hour(self) -> float:
@@ -229,7 +231,11 @@ class Model:
                 if per_kill and rate and src not in self._anchors:
                     kph = rate / per_kill
                     style = combat.GUIDE_STYLE.get(g["skill"]) or "melee"
-                    self._anchors[src] = (*combat.anchor_from_guide(src, kph, g["level_min"], style, g.get("guide_gear")), kph)
+                    # A Slayer row's level is the Slayer level the assignment wants, not the fighter's: its figure
+                    # is the guide's best case, taken as a maxed setup's (ASSUMED). Read as a level 1 fighter's it
+                    # made every kill a crowd of thousands, which the old cap at 1.1 x the guide had hidden.
+                    level = GUIDE_COMBAT_LEVEL if g["skill"] == "Slayer" else g["level_min"]
+                    self._anchors[src] = (*combat.anchor_from_guide(src, kph, level, style, g.get("guide_gear")), kph)
         return self._anchors
 
     def monsters(self, task: str) -> list[tuple[str, dict]]:
@@ -270,7 +276,7 @@ class Model:
                 if guide is not None and guide > MAX_GUIDE_KILLS:  # a guide row whose xp isn't this monster's kills
                     overhead, aoe, guide = combat.DEFAULT_OVERHEAD_SECONDS, 1.0, None
                 style = combat.best_style(self.p, m)[0]
-                fought = combat.best_buffed(self.p, name, m, style, overhead, aoe, guide, on_task=True)
+                fought = combat.best_buffed(self.p, name, m, style, overhead, aoe, on_task=True)
                 if fought is None:
                     continue
                 kph, _d, keep, _buff = fought
@@ -281,7 +287,7 @@ class Model:
                 contract = tower is not None and name == tower[0]
                 r = TaskRate(task, name, kph, tables()["monsters"][name]["slayer_xp"] * (CONTRACT_XP if contract else 1.0),
                              style, keep.sustainable if keep is not None else None, tower[1] if contract else 0.0,
-                             tower[2] if contract else "")
+                             tower[2] if contract else "", combat.over_guide(kph, guide))
                 if best is None or r.xp_per_hour > best.xp_per_hour:
                     best = r
             self._rates[task] = best
@@ -493,4 +499,14 @@ def method_rows(player: PlayerState) -> list[dict]:
            f"on: {', '.join(contracts)}"] if contracts else []),
         "slowest: " + ", ".join(f"{t.task} at {t.monster} ({t.xp_per_hour:,.0f} xp/h)" for _, _, t in slowest),
         *([f"no rate for: {', '.join(r.unrated)} (left out)"] if r.unrated else [])]
-    return [row("Slayer", pick.name, 1, None, pick.xp_per_hour, activity=ACTIVITY, whole_skill=True, assumptions=assumptions)]
+    # Assignments fought faster than a guide rates their monster: kept as the sim has them, and flagged.
+    over = sorted((t for s in {id(pick.master): pick.master, id(pick.tenth): pick.tenth}.values() for _, _, t in s.tasks
+                   if t.over_guide), key=lambda t: -t.over_guide)
+    over = list({t.task: t for t in over}.values())
+    if over:
+        assumptions.append("ASSUMED rate: " + ", ".join(
+            f"{t.task} at {t.monster} {t.kills_per_hour:,.0f} kills an hour (x{t.over_guide:.2f} the guide's)"
+            for t in over[:6]) + (f" and {len(over) - 6} more" if len(over) > 6 else "")
+            + " (the sim's figures, unchecked: spawns may not keep up)")
+    return [row("Slayer", pick.name, 1, None, pick.xp_per_hour, activity=ACTIVITY, whole_skill=True, assumptions=assumptions,
+                **({"over_guide": round(over[0].over_guide, 2)} if over else {}))]

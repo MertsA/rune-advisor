@@ -344,7 +344,7 @@ def skill_plan(ctx: Context, skill: str, level: int) -> Plan:
                 materials_short=dict(lp.materials_short), skills={skill}, skill_hours=lp.hours,
                 calendar_hours=lp.calendar_hours,
                 needs=[f"{level} {skill} (have {p.level(skill)}, ~{lp.hours:.1f}h)"],
-                unknowns=[f"{skill}: supplies not fully costed"] if short else [])
+                unknowns=[*([f"{skill}: supplies not fully costed"] if short else []), *lp.flags])
     if skill == "Invention" and not invention.unlocked(p):
         # The elite skill opens with Crafting, Divination and Smithing at 80.
         for entry in invention.ENTRY_SKILLS:

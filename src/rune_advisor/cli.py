@@ -369,6 +369,31 @@ def estimates(player: str, items: list[str] = typer.Argument(None, help="Items t
                       highlight=False)
     idle = len(set(g.flagged) - set(g.flag_use))
     console.print(f"[dim]{len(used)} flagged estimates used by plans; {idle} more costed but not chosen.[/dim]")
+    over = over_guide_rows(ctx)
+    if over:
+        console.print("\n[bold]combat spots rated past the guide's kill rate[/bold] [dim](the sim's figure, not held "
+                      "to the guide: check these, the ones your plans use first)[/dim]")
+    for used_by, r in over[:top]:
+        console.print(f"x{r['over_guide']:.2f}  {r['method']}  [dim]~{typical_rate(r):,.0f} xp/h"
+                      + (f"; sets your rate for {', '.join(used_by)}" if used_by else "") + "[/dim]", highlight=False)
+
+
+def over_guide_rows(ctx) -> list[tuple[list[str], dict]]:
+    """[(skills whose rate it sets on the way to their goal levels, row)] for every combat row rated past the
+    guide's kill rate, the ones plans use first, then the furthest past the guide."""
+    from .recommend.plans import goal_levels
+
+    goals, p, cost = goal_levels(ctx), ctx.player, ctx.cost
+    out: dict[tuple, tuple[list[str], dict]] = {}
+    for skill in sorted({*cost.wiki_rows, *cost.boosted}):
+        target = max(goals.get(skill) or 0, p.level(skill) + 1)
+        setting = {r["method"] for r in ctx.over_guide_rows(skill, p.level(skill), target)}
+        for r in [*cost.wiki_rows.get(skill, []), *cost.boosted.get(skill, [])]:
+            if r.get("over_guide"):
+                entry = out.setdefault((r["method"], r["level_min"]), ([], r))
+                if r["method"] in setting:
+                    entry[0].append(skill)
+    return sorted(out.values(), key=lambda e: (not e[0], -e[1]["over_guide"]))
 
 
 @app.command()
@@ -390,6 +415,8 @@ def rates(level: int = typer.Option(None, help="Show rates at this level instead
         band = max((lv for (s, lv) in cost.methods if s == skill and lv <= lvl), default=None)
         src = cost.rate_source[skill]
         how = cost.band_basis.get((skill, band), src) if src == "wiki" and band is not None else src
+        if player and (flag := ctx.over_guide_rows(skill, lvl, lvl + 1)):
+            how += f", x{flag[0]['over_guide']:.2f} the guide"
         t.add_row(skill, str(lvl), f"{cost.rate(skill, lvl):,.0f}", how, cost.method(skill, lvl) or "")
     console.print(t)
     if cost.replaced:
