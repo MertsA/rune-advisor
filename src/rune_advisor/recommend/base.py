@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from ..cost import COMBAT_SKILLS, CONSTITUTION_SHARE, CostModel, row_skills, typical_rate
+from ..cost import COMBAT_SKILLS, CONSTITUTION_SHARE, CostModel, basis, row_skills, typical_rate
 from ..drops import DropNote, kills_per_hour, notable_drops, player_needs
 from ..drops import tables as drop_tables
 from ..gear import best_style
@@ -368,6 +368,13 @@ class Context:
             note = (f"GUIDE'S figure, not the planner's own: {skill} from {lv} at ~{self.cost.rate(skill, lv):,.0f} "
                     f"xp/h ({what}); unchecked")
             plan.flags.append(note)
+        # A step on a method with nothing of the planner's own behind it (a supply-free guide method the plan chose
+        # over the band's: Eggsperimentation at the guide's 600,000).
+        said = " ".join(plan.flags)
+        for r in self.cost.wiki_rows.get(skill, []):
+            if basis(r) == "quoted" and r["method"] not in said and any(st.startswith(r["method"]) for st in plan.steps):
+                plan.flags.append(f"GUIDE'S figure, not the planner's own: {r['method']} at ~{typical_rate(r):,.0f} xp/h; "
+                                  f"unchecked")
         from ..mechanics.processing import off_guide
 
         # A rate of the planner's own that the guide disagrees with: one of the two is wrong.

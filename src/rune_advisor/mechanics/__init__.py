@@ -80,7 +80,8 @@ def covers(sim_activity: str, guide_method: str) -> bool:
 
 def all_rows(player: PlayerState) -> list[dict]:
     """Every simulated method row for the player."""
-    from . import archaeology, combat, dungeoneering, farming, fishing, magic, rituals, slayer, smithing, thieving
+    from . import (agility, archaeology, combat, divination, dungeoneering, farming, firemaking, fishing, magic, prayer,
+                   rituals, slayer, smithing, thieving)
     from .. import sim
 
     from . import item_xp
@@ -88,8 +89,10 @@ def all_rows(player: PlayerState) -> list[dict]:
     from .combat import GUIDE_STYLE
 
     rows = sim.method_rows(player)
-    for module in (fishing, thieving, magic, smithing, rituals, farming, archaeology, combat, dungeoneering, slayer):
+    for module in (fishing, thieving, magic, smithing, rituals, farming, archaeology, combat, dungeoneering, slayer,
+                   agility, firemaking, divination):
         rows += module.method_rows(player)
+    rows += prayer.cremation_rows(player, rows)  # Prayer from the Sunspear's kills, at the combat sim's kill rate
     # Invention twins of every method the player can run in augmented gear: the sims' rows plus the guides' rows
     # for the skilling skills the sims don't cover (combat guide rows are already re-rated by combat.method_rows).
     guide = [r for r in usable_wiki_rows(_load_wiki_rates(player.members)) if r["skill"] not in GUIDE_STYLE]

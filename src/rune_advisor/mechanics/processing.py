@@ -195,13 +195,27 @@ def timed_row(row: dict, player: PlayerState) -> dict | None:
     from ..recommend.catalogue import _usable, by_output, current
     from ..xp import SKILL_ALIASES
 
+    if row.get("basis"):
+        return None
+    from . import firemaking, prayer
+
+    # Methods timed by hand-written mechanics (an altar's offerings, a line of fires): xp, ticks and trip there.
+    for own in (prayer.own, firemaking.own):
+        if (t := own(row, player)) is not None:
+            return rated(row, t["xp"] * 3600 / t["seconds"], t["output"],
+                         [{"output_qty": 1, "xp": t["xp"], "ticks": t["ticks"], "materials": t["materials"]}], t["how"])
     recipe = row.get("recipe")
-    if not recipe or row.get("basis") or recipe.get("match") == "low" or row["method"].startswith(NOT_THE_RECIPE) \
+    if not recipe or recipe.get("match") == "low" or row["method"].startswith(NOT_THE_RECIPE) \
             or recipe["output"] in UNMODELLED_OUTPUTS:
         return None
     skill = SKILL_ALIASES.get(row["skill"], row["skill"])
     output = recipe["output"]
     made, how = None, ""
+    if output not in by_output() and recipe.get("variants") and all(v.get("ticks") for v in recipe["variants"]):
+        # A recipe the catalogue lacks, written out on the row with its ticks (a cleansing crystal's two minutes).
+        made = [{"skill": skill, "output": output, "facility": "", "level": row["level_min"], **v}
+                for v in recipe["variants"]]
+        made = [{**r, "xp": r["xp"] * (1 + xp_bonus(player, skill))} for r in made]
     if skill == "Smithing":
         from .smithing import forged
 
@@ -215,23 +229,37 @@ def timed_row(row: dict, player: PlayerState) -> dict | None:
              and r.get("xp") and not r.get("conversion") and _usable(r, player)], player)]
         if not made or not all(timed(r, player) or assumed_ticks(r) for r in made):
             return None
-    rated = [(r["xp"] * 3600 / (action_seconds(r, player) if "seconds" not in r else r["seconds"]), r) for r in made]
-    rate, best = max(rated, key=lambda t: t[0])
+    rated_recipes = [(r["xp"] * 3600 / (action_seconds(r, player) if "seconds" not in r else r["seconds"]), r)
+                     for r in made]
+    rate, best = max(rated_recipes, key=lambda t: t[0])
     if not how:
         seconds = action_seconds(best, player)
         how = (f"{best['xp']:g} xp an action, {seconds:.2f} s an action with its share of a "
                f"{trips.BANK_SECONDS[place(best)]:g} s bank trip (ASSUMED)"
                + ("" if timed(best, player) else f"; ticks not on its page, {assumed_ticks(best):g} ASSUMED"))
-    guide = typical_rate(row)
+    return rated(row, rate, output, [
+        {"output_qty": r["output_qty"], "xp": r["xp"], "ticks": r.get("ticks"), "materials": r["materials"]}
+        for _, r in rated_recipes], how, max(row["level_min"], min(r.get("level") or 1 for r in made)))
+
+
+def rated(row: dict, rate: float, output: str, variants: list[dict], how: str, level_min: int | None = None) -> dict:
+    """A guide's row with the planner's own rate in place of the guide's, which stays as `guide_rate` for the check."""
+    from ..cost import typical_rate
+
+    guide = None if row.get("hand") else typical_rate(row)  # a hand-written row has no guide figure behind it
     out = {**row, "xp_per_hour_low": rate, "xp_per_hour_high": None, "basis": "simulated", "source": "recipe timing",
            "activity": row["method"], "guide_rate": guide, "guide_ratio": rate / guide if guide else None,
-           "level_min": max(row["level_min"], min(r.get("level") or 1 for r in made)),
-           "recipe": {"output": output, "variants": [
-               {"output_qty": r["output_qty"], "xp": r["xp"], "ticks": r.get("ticks"), "materials": r["materials"]}
-               for _, r in rated]},
-           "assumptions": [how]}
+           "level_min": row["level_min"] if level_min is None else level_min,
+           "recipe": {"output": output, "variants": variants}, "assumptions": [how]}
     out.pop("figure", None)
     return out
+
+
+def xp_bonus(player: PlayerState, skill: str) -> float:
+    """The xp share a skill's outfit adds for this player (profile.outfit_bonus)."""
+    from .profile import outfit_bonus
+
+    return outfit_bonus(player, skill)[0]
 
 
 def off_guide(row: dict, level: int | None = None) -> bool:

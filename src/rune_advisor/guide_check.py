@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .cost import _load_wiki_rates, basis, row_skills, typical_rate, usable_wiki_rows
-from .mechanics import covers
+from .mechanics import _words, covers
 
 KINDS = ("none", "anchored", "recipe", "sim")
 
@@ -80,6 +80,8 @@ def check(ctx, all_levels: bool = False) -> list[Check]:
             rate = typical_rate(row)
         except (TypeError, ValueError):
             continue
+        if row.get("hand"):
+            continue  # a row written by hand beside the guide's (plain burying): no guide figure to check against
         for skill in row_skills(row)[:1]:  # a "Melee" row once
             level = p.level(skill)
             if not rate or (row["level_min"] > level and not all_levels) or skill == "Slayer":
@@ -106,7 +108,10 @@ def check(ctx, all_levels: bool = False) -> list[Check]:
                 if (own := _own_fight(row, skill, p)) is not None:
                     c.own_rate, c.own = own
             elif sims:
-                best = max(sims, key=typical_rate)
+                # Several of the planner's rows can cover one guide method (the Hall of Memories' memory types,
+                # idle or re-clicked): the one whose name shares the most words with the guide's, then the fastest.
+                theirs = _words(row["method"])
+                best = max(sims, key=lambda r: (len(_words(r["method"]) & theirs), typical_rate(r)))
                 c.kind, c.own_rate, c.own = "sim", typical_rate(best), best["method"]
             elif (own := _own_recipe(row, skill, p)) is not None:
                 c.kind, (c.own_rate, c.own) = "recipe", own

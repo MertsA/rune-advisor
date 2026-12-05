@@ -111,8 +111,8 @@ ANACHRONIA_AGILITY = "Anachronia Agility Course"
 def adjust_row(row: dict, player: PlayerState) -> dict:
     """A training row as this player trains it: the Anachronia agility courses pay the Spa's bonus (the guide's figures
     taken as without it)."""
-    if row.get("skill") != "Agility" or ANACHRONIA_AGILITY not in row.get("method", ""):
-        return row
+    if row.get("skill") != "Agility" or ANACHRONIA_AGILITY not in row.get("method", "") or row.get("basis"):
+        return row  # the planner's own course rows count the Spa themselves (mechanics/agility.area_boost)
     bonus = SPA_AGILITY.get(tier(player, "Spa"), 0.0)
     if not bonus:
         return row

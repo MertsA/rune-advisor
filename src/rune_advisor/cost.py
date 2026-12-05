@@ -279,6 +279,10 @@ def replaced_by_sims(rows: list[dict]) -> tuple[list[dict], list[tuple[str, str,
 # mechanics.covers: every word of the name in the method.
 LIMITED_ACTIVITIES = {
     "Evil Tree": "a Distraction and Diversion: one tree per spawn",
+    # Ancestral energy page: 75 energy a spring, four springs a dead moai, back after 00:00 UTC on a claimed island.
+    "Ancestral energy": "a claimed island's dead moai: four springs a day (about 34 minutes)",
+    # The Empty Throne Room: "Once 800,000 experience ... has been gained ... players can no longer interact".
+    "Senntisten crystals": "800,000 xp in all, once",
 }
 
 
