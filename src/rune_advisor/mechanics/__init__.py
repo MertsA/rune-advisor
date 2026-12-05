@@ -84,7 +84,7 @@ def all_rows(player: PlayerState) -> list[dict]:
     from .. import sim
 
     from . import item_xp
-    from ..cost import _load_wiki_rates, usable_wiki_rows
+    from ..cost import _load_wiki_rates, open_ended, usable_wiki_rows
     from .combat import GUIDE_STYLE
 
     rows = sim.method_rows(player)
@@ -93,7 +93,7 @@ def all_rows(player: PlayerState) -> list[dict]:
     # Invention twins of every method the player can run in augmented gear: the sims' rows plus the guides' rows
     # for the skilling skills the sims don't cover (combat guide rows are already re-rated by combat.method_rows).
     guide = [r for r in usable_wiki_rows(_load_wiki_rates(player.members)) if r["skill"] not in GUIDE_STYLE]
-    rows += item_xp.method_rows(player, rows + guide)
+    rows += item_xp.method_rows(player, open_ended(rows + guide))
     # Consumable-boost twins of the simulated rocks and trees (the cost model keeps them apart: CostModel.boosted).
     from .. import consumables
     rows += consumables.boosted_rows(player)

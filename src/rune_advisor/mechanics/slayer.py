@@ -219,6 +219,7 @@ class Model:
 
             monsters = tables()["monsters"]
             self._anchors = {}
+            rated: dict[str, tuple] = {}
             for g in usable_wiki_rows(_load_wiki_rates(self.p.members)):
                 src = next((s for s in g.get("drop_sources") or [] if s in monsters), None)
                 if src is None or g.get("actions_per_hour") or (g["skill"] != "Slayer" and g["skill"] not in combat.GUIDE_STYLE):
@@ -228,14 +229,19 @@ class Model:
                     rate = typical_rate(g)
                 except (TypeError, ValueError):
                     continue
-                if per_kill and rate and src not in self._anchors:
-                    kph = rate / per_kill
-                    style = combat.GUIDE_STYLE.get(g["skill"]) or "melee"
-                    # A Slayer row's level is the Slayer level the assignment wants, not the fighter's: its figure
-                    # is the guide's best case, taken as a maxed setup's (ASSUMED). Read as a level 1 fighter's it
-                    # made every kill a crowd of thousands, which the old cap at 1.1 x the guide had hidden.
-                    level = GUIDE_COMBAT_LEVEL if g["skill"] == "Slayer" else g["level_min"]
-                    self._anchors[src] = (*combat.anchor_from_guide(src, kph, level, style, g.get("guide_gear")), kph)
+                # Several guides can rate one monster: the Slayer guide's own figure first, else the one for the
+                # highest level (the setup nearest a Slayer player's).
+                rank = (g["skill"] == "Slayer", g["level_min"])
+                if per_kill and rate and (src not in rated or rank > rated[src][0]):
+                    rated[src] = (rank, g, rate / per_kill)
+            for src, (_rank, g, kph) in rated.items():
+                style = combat.GUIDE_STYLE.get(g["skill"]) or "melee"
+                # A Slayer row's level is the Slayer level the assignment wants, not the fighter's: its figure
+                # is the guide's best case, taken as a maxed setup's on assignment (ASSUMED). Read as a level 1
+                # fighter's it made every kill a crowd of thousands, which the old cap at 1.1 x the guide had hidden.
+                on_task = g["skill"] == "Slayer"
+                level = GUIDE_COMBAT_LEVEL if on_task else g["level_min"]
+                self._anchors[src] = (*combat.anchor_from_guide(src, kph, level, style, g.get("guide_gear"), on_task), kph)
         return self._anchors
 
     def monsters(self, task: str) -> list[tuple[str, dict]]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from dataclasses import dataclass, field
 from . import datapkg
@@ -55,6 +56,7 @@ MIN_WIKI_METHODS = 3
 MIN_METHODS_PER_LEVEL = 2
 # Best-case figures are summarised by their own median only when there are at least this many.
 MIN_MAX_ROWS = 3
+ASSIGNED_SKILLS = {"Slayer"}  # skills whose guide rows aren't the player's to choose between
 
 
 def usable_wiki_rows(rows: list[dict]) -> list[dict]:
@@ -80,18 +82,44 @@ def slayer_gated(r: dict) -> dict:
     if r.get("skill") == "Slayer":
         if need <= (r.get("level_min") or 1):
             return r
-        top = r.get("level_max")
-        return {**r, "level_min": need, "level_max": top if top and top > need else None}
+        return {**r, "level_min": need, "level_max": None}
     text = r.get("requirements") or ""
     return r if f"{need} Slayer" in text else {**r, "requirements": f"{text}; {need} Slayer".lstrip("; ")}
+
+
+# A method name's own level range ("Making primal extracts (102-111)", "... (level 103+)"): the same method's rows.
+_LEVEL_SUFFIX = re.compile(r"\s*\((?:level(?:ling)?\s*)?\d+\s*(?:[-\u2013]\s*\d+|\+)\)$", re.I)
+
+
+def method_key(r: dict) -> tuple[str, str]:
+    """What makes two rows the same method at different levels: the skill and the name without a level range."""
+    return r["skill"], _LEVEL_SUFFIX.sub("", r["method"])
+
+
+def open_ended(rows: list[dict]) -> list[dict]:
+    """Rows with no upper level of their own (the user, 2026-12-05: a guide suggesting abyssal savages for levels
+    80-90 doesn't make them worse at 91; if something better takes over, the rates show it). A guide's or a
+    sim's `level_max` is dropped: a method stays usable from its level on. The one thing that ends a row is the
+    same method's next row (a sim's next band, the guide's own later figure for the same spot): `level_max`
+    becomes the level before that one starts, None for a method's last row."""
+    starts: dict[tuple[str, str], list[int]] = {}
+    for r in rows:
+        starts.setdefault(method_key(r), []).append(r["level_min"])
+    out = []
+    for r in rows:
+        later = [lvl for lvl in starts[method_key(r)] if lvl > r["level_min"]]
+        top = min(later) - 1 if later else None
+        out.append(r if r.get("level_max") == top else {**r, "level_max": top})
+    return out
 
 
 def wiki_rate_bands(rows: list[dict]) -> dict[str, list[tuple[int, float | None, str]]]:
     """Per skill, [(from_level, xp_per_hour, method)] at each level where a method starts.
     xp_per_hour is None for bands with too few methods (use the hand-written rate there).
 
-    Uses the fastest usable method available at that level. If that method's figure is only a
-    best case (e.g. Slayer's per-task maximums), use the median of the available methods instead.
+    Uses the fastest usable method available at that level: one that has started (nothing ends a method but its
+    own next row, open_ended). If that method's figure is only a best case (a guide's "up to"), use the median of
+    the three fastest instead.
 
     Rates are while doing the activity: methods that consume materials (bought or, for ironmen,
     self-gathered) keep their rate here; the time to get the materials is a separate cost.
@@ -120,8 +148,13 @@ def wiki_rate_bands(rows: list[dict]) -> dict[str, list[tuple[int, float | None,
                 # Best-case figures (Slayer's per-task maxima): their median, unless a typical-figure
                 # method (often simulated) is faster.
                 maxed = [m for m in available if m.get("figure") == "max"]
-                # With only one or two best-case rows their "median" is a maximum: use every method's.
+                # With only one or two best-case rows their "median" is a maximum: use every method's. Of the
+                # fastest MIN_MAX_ROWS only, where the player picks the method: every method that has ever
+                # started is still available (open_ended), and a median over the ones long outgrown says nothing
+                # about this level. A Slayer guide's rows are assignments, handed out, not picked: all of them.
                 ranked = sorted(maxed if len(maxed) >= MIN_MAX_ROWS else available, key=typical_rate)
+                if skill not in ASSIGNED_SKILLS:
+                    ranked = ranked[-MIN_MAX_ROWS:]
                 best = ranked[len(ranked) // 2]
                 label = f"median of {len(ranked)} methods (best-case figures)"
                 typical = max((m for m in available if m.get("figure") != "max"), key=typical_rate, default=None)
@@ -303,7 +336,7 @@ class CostModel:
         """`player` (a PlayerState) drops wiki methods whose quest/skill prerequisites they don't meet.
 
         `extra_methods` are extra method rows ([[methods]] in rune_advisor.toml) for content the wiki guides don't
-        cover yet: skill, method, level_min, xp_per_hour, optional level_max, requirements, `yields`
+        cover yet: skill, method, level_min, xp_per_hour, requirements, `yields`
         ({item: per hour}, which makes the method a gathering source) and `side_xp` ({skill: xp per
         hour} in other skills)."""
         raw = _load_defaults()
@@ -321,7 +354,7 @@ class CostModel:
                     boosted.setdefault(skill, []).append(twin)
         extra_methods = [m for m in extra_methods or [] if not m.get("consumes")]
         if use_wiki:
-            rows = [slayer_gated(r) for r in _load_wiki_rates(members) + [custom_row(m) for m in extra_methods]]
+            rows = open_ended([slayer_gated(r) for r in _load_wiki_rates(members) + [custom_row(m) for m in extra_methods]])
             rows, replaced = replaced_by_sims(rows)
             capped = [(r, why) for r in rows if (why := limited_activity(r))]
             rows = [r for r in rows if not limited_activity(r)]
@@ -374,6 +407,7 @@ class CostModel:
             band_basis = {k: by_method.get(m, ("median (mixed)" if k[0] in simulated else "quoted")
                                            if m.startswith("median of") else "guess")
                           for k, m in methods.items() if m}
+        boosted = {skill: open_ended(twins) for skill, twins in boosted.items()}
         for skill, flat in (overrides or {}).items():
             rates[skill] = [(1, float(flat))]
             source[skill] = "override"

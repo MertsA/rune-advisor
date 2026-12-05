@@ -633,7 +633,8 @@ class Context:
     def _banded_runs(self, skill: str, from_xp: float, xp: float, stock: dict[str, int],
                      group: dict[str, dict[str, int]] | None) -> Banded:
         """Material runs for `xp` of training from `from_xp`, split where the available guide methods
-        change (a method that starts at level 10 isn't used from level 1). Each band takes the fastest
+        change (a method that starts at level 10 isn't used from level 1; nothing ends one but its own next row,
+        cost.open_ended). Each band takes the fastest
         method the stock covers, else the fastest method (whose materials become a shortfall)."""
         rows = self.cost.wiki_rows.get(skill, [])
         lo, hi = level_at_xp(skill, from_xp), level_at_xp(skill, from_xp + xp)
@@ -651,10 +652,7 @@ class Context:
                        if not m.get("recipe") or recipe_level(skill, m["recipe"]["output"]) <= level]
             run = choose_run(methods, seg, stock, group, self.player.name, self.player.members)
             if self.player.ironman and run is not None and not run.covered:
-                # A guide's upper level says when it moves on to something faster, not that the method stops
-                # working: a supply-free one stays in the comparison past it (ASSUMED still usable, said in the step).
-                outgrown = [r for r in rows if r["level_min"] <= level and (r.get("level_max") or level) < level]
-                run = self._cheapest_to_gather(methods, seg, stock, group, outgrown) or run
+                run = self._cheapest_to_gather(methods, seg, stock, group) or run
             plain_hours = None
             if run is None and self.player.ironman and \
                     (made := self._recipe_band_run(methods, seg, stock, group,
@@ -689,7 +687,7 @@ class Context:
         return out
 
     def _cheapest_to_gather(self, methods: list[dict], xp: float, stock: dict[str, int],
-                            group: dict[str, dict[str, int]] | None, outgrown: list[dict] = ()) -> MaterialRun | None:
+                            group: dict[str, dict[str, int]] | None) -> MaterialRun | None:
         """For an ironman: the method whose run, counting the time to gather what the stock lacks, is
         cheapest (the fastest guide method can need a million dart tips)."""
         best = None
@@ -712,13 +710,12 @@ class Context:
         # A method that uses nothing up (the guide says no supplies are bought: Het's Oasis flowers) beats a run
         # whose supplies take longer to gather than the slower rate costs. Before 2026-12-04 a recipe method always
         # won: Farming 60 to 99 was limpwurt runs on 27,876 seeds from 1,306 h of skeletal hands.
-        free = [m for m in [*methods, *outgrown] if not m.get("recipe") and m.get("bought_supplies") is False
+        free = [m for m in methods if not m.get("recipe") and m.get("bought_supplies") is False
                 and not m.get("consumes") and typical_rate(m) > 0]
         if free:
             m = max(free, key=typical_rate)
             if best is None or 1 / typical_rate(m) < best[0]:
-                late = " (past the guide's levels for it, ASSUMED still usable)" if m in list(outgrown) else ""
-                return MaterialRun(method=m["method"] + late, output="", actions=0, produced=0, rate=typical_rate(m))
+                return MaterialRun(method=m["method"], output="", actions=0, produced=0, rate=typical_rate(m))
         return best[1] if best and best[0] < float("inf") else None
 
     def _shortfall_hours(self, method: dict, shortfall: dict[str, int], play_hours: float = 0.0) -> float:

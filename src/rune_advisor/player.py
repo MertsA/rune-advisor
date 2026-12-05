@@ -631,6 +631,10 @@ def apply_plugin_snapshot(p: PlayerState, snap: dict[str, Any], prefer_snapshot_
         p.slayer_task = task
         creatures, left, master = task
         p.notes.append(f"Slayer task: {left:,} {creatures} left" + (f" (from {master})" if master else ""))
+    from . import boss_bests
+
+    if (text := boss_bests.note(p)) is not None:
+        p.notes.append(text)
     if (tier := campfire_tier_from_var(p.vars)) is not None:
         p.campfire_tier = tier  # overrides.toml's `campfire` still wins (applied after the snapshot)
     if (points := penguin_points_from_var(p.vars)) is not None:

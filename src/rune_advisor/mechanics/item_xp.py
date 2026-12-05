@@ -214,8 +214,8 @@ def method_rows(player: PlayerState, rows: list[dict]) -> list[dict]:
     for r in rows:
         skills = row_skills(r)
         skill = r["skill"] if r["skill"] in GUIDE_STYLE else skills[0]
-        # The row's own band in its skill: a guide's row for levels 80-90 is not what a level 100 fights at (the
-        # same spot's later row is; unbounded above, the earlier row's rate against its weaker guide setup won).
+        # The row the player's level is in: one that has started, and that its own method's next row hasn't taken
+        # over from (cost.open_ended; nothing else ends a row).
         if r.get("level_min", 1) > player.level(skills[0]) or (r.get("level_max") or 999) < player.level(skills[0]):
             continue
         try:

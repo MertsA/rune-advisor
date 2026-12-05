@@ -174,6 +174,9 @@ def boss_sim_kills_per_hour(player: PlayerState, monster: str,
     if sim is None or sim[0] <= 0:
         return None
     kph, how, _ = sim
+    from . import boss_bests
+
+    kph, _why = boss_bests.held(player, monster, kph)  # no average kill beats the player's own fastest
     return kph, STYLES[how], kph * m["xp"]
 
 
@@ -606,7 +609,11 @@ def boss_kills_per_hour(player: PlayerState, monster: str) -> BossRate | None:
         style, factor = max(((s, best_loadout(player, s).ability_damage / typical_damage(s, tier)) for s in STYLES),
                             key=lambda t: t[1])
     factor = max(MIN_BOSS_GEAR_FACTOR, min(1.0, factor))
-    return BossRate(row["kph"] * factor, row["guide"], style, factor, not solo, row)
+    from . import boss_bests
+
+    # No average kill beats the player's own fastest (guides run optimistic): the label says when that binds.
+    kph, why = boss_bests.held(player, monster, row["kph"] * factor)
+    return BossRate(kph, row["guide"] + (f"; {why}" if why else ""), style, factor, not solo, row)
 
 
 @cache

@@ -613,13 +613,74 @@ def fitted_dps(player: PlayerState, style: str, monster: dict | None, extra=(), 
     return loadout_dps(player, with_head(fitted_loadout(player, style, monster, extra), buff), monster, buff)
 
 
-def reference_dps(level: int, tier: int, monster: dict, style: str, damage: float = 1.0, hit_bonus: float = 0.0) -> float:
+def reference_dps(level: int, tier: int, monster: dict, style: str, damage: float = 1.0, hit_bonus: float = 0.0,
+                  buff: Buff = NO_BUFF, relics: tuple[frozenset, ...] = NO_RELICS) -> float:
     """DPS of a typical setup at a level and weapon tier (a two-hander, REF_BONUS_PER_TIER bonus); `damage` and
-    `hit_bonus` are a target bonus the setup's weapon carries."""
+    `hit_bonus` are a target bonus the setup's weapon carries, `buff` and `relics` what it has switched on
+    (guide_setup: what a guide's figure takes as read)."""
     tier = min(tier, REF_MAX_TIER)
-    ad = ability_damage(level, two_h=tier, bonus=REF_BONUS_PER_TIER * tier)
+    skill, accuracy = DAMAGE_SKILL[style], ACCURACY_SKILL[style]
+    ad = ability_damage(level + buff.boost(skill), two_h=tier, bonus=REF_BONUS_PER_TIER * tier)
+    acc = g(level + buff.boost(accuracy) + buff.accuracy_levels) + 2.5 * g(tier)
     # a two-hander; a conduit for Necromancy
-    return dps(ad * damage, g(level) + 2.5 * g(tier), level, monster, style, hit_bonus=hit_bonus)
+    return dps(ad * damage * buff.damage, acc * buff.accuracy, level, monster, style, relics=relics, hit_bonus=hit_bonus)
+
+
+GUIDE_HELMET = ("Full slayer helmet", 0.075, 0.125)  # what a Slayer guide's setup wears on assignment (ASSUMED)
+
+
+@cache
+def _potion_level(name: str) -> int | None:
+    """The Herblore level that makes a potion (its lowest recipe), None when Herblore doesn't."""
+    from ..recommend.catalogue import by_output
+
+    form = potion_form(name)
+    levels = [r["level"] for r in by_output().get(form[0], ()) if r["skill"] == "Herblore"] if form else []
+    return min(levels, default=None)
+
+
+@cache
+def guide_setup(level: int, style: str, on_task: bool = False) -> tuple[Buff, tuple[frozenset, ...]]:
+    """What a training guide's kill rate is taken to assume beside the weapon (the user, 2026-12-05: "the guide
+    was probably assuming potions, prayers, and relics"): the strongest damage prayer or curse of the level, the
+    strongest combat potion Herblore makes by that level for each of the style's skills (a boost that decays at
+    half, as combat_potion counts it), and any relic powers within the monolith energy of that level; on a Slayer assignment, a full Slayer
+    helmet. All of it ASSUMED had and on: every unlock, and Prayer, Herblore and Archaeology at the level the row
+    is for (99 at most). The Ring of vigour is left out."""
+    from ..level_boosts import boosted, boosts
+    from . import rotation
+
+    skills = {DAMAGE_SKILL[style], ACCURACY_SKILL[style]}
+    using, damage, accuracy_levels, levels = [], 1.0, 0, ()
+    prayers = [r for r in DAMAGE_PRAYERS if r[1] == style and r[2] <= min(level, 99)]
+    if prayers:
+        name, _style, _lvl, gain, accuracy_levels, _drain, _needs = max(prayers, key=lambda r: r[3])
+        using.append(name)
+        damage = 1 + gain
+    # A potion for each of the style's skills (a super attack beside a super strength), the plainest among equals.
+    drunk: dict[str, tuple] = {}
+    for b in boosts():
+        if not skills & set(b["skills"]) or b.get("daily_minutes") or b.get("xp_per_level"):
+            continue
+        made = _potion_level(b["name"])
+        if made is None or made > level:
+            continue
+        gain = boosted(level, b) - level if b["static"] else (boosted(level, b) - level) // 2
+        rank = (gain, -len(b["skills"]), b["name"])
+        for s in skills & set(b["skills"]):
+            if gain > 0 and (s not in drunk or rank > drunk[s][0]):
+                drunk[s] = (rank, b["label"])
+    using += sorted({label for _rank, label in drunk.values()})
+    levels = tuple(sorted((s, rank[0]) for s, (rank, _label) in drunk.items()))
+    accuracy = 1.0
+    if on_task:
+        using.append(GUIDE_HELMET[0])
+        damage *= 1 + GUIDE_HELMET[1]
+        accuracy = 1 + GUIDE_HELMET[2]
+    energy = next((e for lvl, e in MONOLITH_ENERGY if level >= lvl), 0)
+    relics = tuple(r for r in rotation.relic_sets() if rotation.VIGOUR not in r
+                   and sum(rotation.RELICS[n] for n in r) <= energy) or NO_RELICS
+    return Buff(tuple(using), damage, accuracy_levels, levels, accuracy=accuracy), relics
 
 
 @cache
@@ -684,11 +745,14 @@ def kills_per_hour(player: PlayerState, name: str, overhead: float = DEFAULT_OVE
     return min(MAX_KILLS_PER_HOUR, 3600 / seconds), style, seconds
 
 
-def anchor_from_guide(name: str, guide_kph: float, level: int, style: str, gear: str | None = None) -> tuple[float, float]:
-    """(overhead seconds per kill, AoE factor) implied by a guide's kill rate, with a typical setup at
-    the guide's level: slower than that setup's single-target kill time means overhead; faster means
+def anchor_from_guide(name: str, guide_kph: float, level: int, style: str, gear: str | None = None,
+                      on_task: bool = False) -> tuple[float, float]:
+    """(overhead seconds per kill, AoE factor) implied by a guide's kill rate, with a guide's setup at
+    the guide's level (guide_setup: a typical weapon of the level with the prayer, potion and relics of that
+    level on): slower than that setup's single-target kill time means overhead; faster means
     several targets die per kill time (AoE), by the ratio. `gear` names the weapon a guide's rate is for when it
-    is not the typical one (a row's `guide_gear`: Havensilver halberd +2): its tier and its bonus on the target."""
+    is not the typical one (a row's `guide_gear`: Havensilver halberd +2): its tier and its bonus on the target.
+    `on_task`: the figure is for kills on a Slayer assignment."""
     m = monster(name)
     if not m or not m.get("life_points") or guide_kph <= 0:
         return DEFAULT_OVERHEAD_SECONDS, 1.0
@@ -700,7 +764,8 @@ def anchor_from_guide(name: str, guide_kph: float, level: int, style: str, gear:
             tier = min(level, item.tier)
             if (b := item_bonus(gear)) and b[0] in (m.get("susceptible_to") or ()):
                 damage, hit = 1 + b[1], b[3]
-    kill = m["life_points"] / max(1e-9, reference_dps(level, tier, m, style, damage, hit))
+    buff, relics = guide_setup(level, style, on_task)
+    kill = m["life_points"] / max(1e-9, reference_dps(level, tier, m, style, damage, hit, buff, relics))
     per_kill = 3600 / guide_kph
     return (per_kill - kill, 1.0) if per_kill >= kill else (0.0, kill / per_kill)
 
@@ -813,7 +878,7 @@ def method_rows(player: PlayerState) -> list[dict]:
             share = min(1.0, typical_damage(used, level) / typical_damage(used, guide_tier))
             if g_row.get("guide_gear"):
                 share /= GUIDE_GEAR_BONUS
-            rows.append(row(skill, g_row["method"], g_row["level_min"], g_row.get("level_max"), rate * share,
+            rows.append(row(skill, g_row["method"], g_row["level_min"], None, rate * share,
                             requirements=g_row.get("requirements", ""), drop_sources=g_row.get("drop_sources"),
                             assumptions=[f"you hold no {used} weapon: a typical tier {level} one ASSUMED, the guide's "
                                          f"rate x {share:.2f}"],
@@ -832,18 +897,21 @@ def method_rows(player: PlayerState) -> list[dict]:
         how = f"~{aoe:.1f} targets per kill time (AoE, from the guide)" if aoe > 1 else \
             f"{overhead:.0f}s overhead per kill (from the guide)"
         over = over_guide(kph, guide_kph)
-        rows.append(row(skill, g_row["method"], g_row["level_min"], g_row.get("level_max"), kph * per_kill,
+        setup = guide_setup(g_row["level_min"], style)[0].using
+        # The row has no upper level (cost.open_ended) and is the sim's own figure, whatever kind the guide's was:
+        # a best-case guide figure is in the anchor, and said.
+        rows.append(row(skill, g_row["method"], g_row["level_min"], None, kph * per_kill,
                         requirements=g_row.get("requirements", ""), drop_sources=g_row.get("drop_sources"),
                         assumptions=[how, "your Revolution bar simulated ability by ability; "
-                                          "guide gear = " + (g_row.get("guide_gear")
-                                                             or f"tier {min(g_row['level_min'], REF_MAX_TIER)}"),
+                                          "guide setup ASSUMED = level " + str(g_row["level_min"]) + ", "
+                                          + (g_row.get("guide_gear") or f"tier {min(g_row['level_min'], REF_MAX_TIER)}")
+                                          + "".join(f", {u}" for u in setup) + ", relic powers",
+                                     *(["the guide's figure is its best case"] if g_row.get("figure") == "max" else []),
                                      *([keep.describe()] if keep is not None else []),
                                      *(u for u in buff.using if "on assignment" in u),
                                      *([over_guide_note(over, kph)] if over else [])],
                         sustained=keep.sustainable if keep is not None else None,
                         activity=g_row["method"], kills_per_hour=kph,
                         **({"over_guide": round(over, 2)} if over else {}),
-                        **({"potion": list(buff.potion)} if buff.potion else {}),
-                        # A best-case guide figure (Slayer's per-task maxima) stays one when re-rated.
-                        figure=g_row.get("figure", "typical")))
+                        **({"potion": list(buff.potion)} if buff.potion else {})))
     return rows
