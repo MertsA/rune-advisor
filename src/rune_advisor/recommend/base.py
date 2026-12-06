@@ -115,6 +115,10 @@ def drop_coins_per_kill(source: str, exclude: set[str] = frozenset()) -> tuple[f
 SIDE_OPTION_SHARE = 0.75
 # Added to every cost so near-free goals don't get infinite scores.
 OVERHEAD_HOURS = 0.25
+# Context._recipe_rest: the cheapest recipes per unit at each level that are tried against the whole plan, and how many
+# passes over the stretches are made.
+RECIPE_CHOICE_ALTERNATIVES = 3
+RECIPE_CHOICE_PASSES = 3
 
 
 @dataclass
@@ -997,27 +1001,61 @@ class Context:
             usable.append((r["level"], unit / r["xp"], r))
         if not any(lvl <= level for lvl, _, _ in usable):
             return False
-        # The cheapest recipe open at each level on the way, a stretch per recipe (before 2026-12-04 the recipe open
-        # now made the whole grind: Summoning 10 to 60 was 19,541 dreadfowl pouches, 306 h).
-        stretches: list[list] = []  # [recipe, xp]
+        # A stretch per level a recipe opens at (before 2026-12-04 the recipe open now made the whole grind: Summoning
+        # 10 to 60 was 19,541 dreadfowl pouches, 306 h).
+        spans: list[tuple[float, float, list]] = []  # (from xp, to xp, recipes open there, cheapest per unit first)
         at = from_xp
         for stop in sorted({lvl for lvl, _, _ in usable if lvl > level}) + [None]:
             end = from_xp + rest if stop is None else min(from_xp + rest, xp_at(skill, stop))
             if end > at:
-                r = min((u for u in usable if u[0] <= level_at_xp(skill, at)), key=lambda u: u[1])[2]
-                if stretches and stretches[-1][0] is r:
-                    stretches[-1][1] += end - at
-                else:
-                    stretches.append([r, end - at])
+                open_ = sorted((u for u in usable if u[0] <= level_at_xp(skill, at)), key=lambda u: u[1])
+                recipes = [r for _, _, r in open_[:RECIPE_CHOICE_ALTERNATIVES]]
+                spans.append((at, end, recipes))
                 at = end
-        need: dict[str, int] = {}
+        # Per unit, the cheapest recipe at each level; then the whole plan decides (Context._recipe_rest_hours): the
+        # per-unit figure prices each input alone at its cheapest complete source, so it misses a source that drops
+        # two recipes' inputs at once, one worth a level first for thousands of units, or a bulk supply running out.
+        # Moves, kept while they lower the whole plan's hours: one recipe made in every stretch that has it among its
+        # cheapest (a shared source or a level first pays only at volume), and a run of stretches with the same
+        # cheapest recipes moved to another of them, whole or only its first or last stretch.
+        # The same question asked again while nothing it depends on has changed (plans.planning_state: the gear track
+        # asks for the same levels many times) gets the same choice.
+        from .plans import planning_state
+        state = planning_state(self)
+        key = state and (state, skill, from_xp, rest, tuple(sorted(stock.items())),
+                         tuple(tuple(r["output"] for r in recipes) for _, _, recipes in spans))
+        chosen = self.__dict__.setdefault("_recipe_choices", {})
+        pick = list(chosen.get(key, [0] * len(spans))) if key else [0] * len(spans)
+        search = key not in chosen and any(len(recipes) > 1 for _, _, recipes in spans)
+        memo: dict = {}  # shortfall -> hours: moves often give the same need
+        best = self._recipe_rest_hours(skill, spans, pick, stock, memo) if search else 0.0
+        everywhere = list({id(r): r for _, _, recipes in spans for r in recipes}.values())
+        groups: list[tuple[int, int]] = []  # runs of stretches with the same cheapest recipes: [start, end)
+        for i, (_, _, recipes) in enumerate(spans):
+            if groups and [id(r) for r in spans[groups[-1][0]][2]] == [id(r) for r in recipes]:
+                groups[-1] = (groups[-1][0], i + 1)
+            else:
+                groups.append((i, i + 1))
+        for _ in range(RECIPE_CHOICE_PASSES if search else 0):
+            trials = [[next((j for j, x in enumerate(recipes) if x is r), k) for (_, _, recipes), k in zip(spans, pick)]
+                      for r in everywhere]
+            for a, b in groups:  # a run of stretches as a whole, or where it starts or ends
+                for lo, hi in dict.fromkeys([(a, b), (a, a + 1), (b - 1, b)]):
+                    trials += [pick[:lo] + [j] * (hi - lo) + pick[hi:] for j in range(len(spans[a][2]))]
+            moved = False
+            for trial in trials:
+                if trial != pick and (hours := self._recipe_rest_hours(skill, spans, trial, stock, memo)) < best - 1e-6:
+                    best, pick, moved = hours, trial, True
+            if not moved:
+                break
+        if key:
+            chosen[key] = tuple(pick)
+        stretches = self._recipe_stretches(spans, pick)
+        need, grind = self._recipe_need(stretches)
         made = []
         for r, xp in stretches:
-            actions = math.ceil(xp / r["xp"])
-            for m, q in r["materials"]:
-                need[m] = need.get(m, 0) + math.ceil(q * actions)
-            plan.hours += actions * _recipe_seconds(r, self.player) / 3600
-            made.append(f"{actions:,} {r['output']}" + (f" ({r['boost']})" if r.get("boost") else ""))
+            made.append(f"{math.ceil(xp / r['xp']):,} {r['output']}" + (f" ({r['boost']})" if r.get("boost") else ""))
+        plan.hours += grind
         for m in need:
             used = min(need[m], stock.get(m, 0))
             plan.items_used[m] = plan.items_used.get(m, 0) + used
@@ -1028,6 +1066,46 @@ class Context:
         plan.materials_short = {m: n for m, n in need.items() if n > 0}
         plan.materials_unmodelled = False
         return True
+
+    @staticmethod
+    def _recipe_stretches(spans: list[tuple[float, float, list]], pick: list[int]) -> list[list]:
+        """[recipe, xp] per run of spans making the same recipe."""
+        stretches: list[list] = []
+        for (at, end, recipes), j in zip(spans, pick):
+            r = recipes[j]
+            if stretches and stretches[-1][0] is r:
+                stretches[-1][1] += end - at
+            else:
+                stretches.append([r, end - at])
+        return stretches
+
+    def _recipe_need(self, stretches: list[list]) -> tuple[dict[str, int], float]:
+        """The materials a set of stretches uses and the hours of making them."""
+        need: dict[str, int] = {}
+        grind = 0.0
+        for r, xp in stretches:
+            actions = math.ceil(xp / r["xp"])
+            for m, q in r["materials"]:
+                need[m] = need.get(m, 0) + math.ceil(q * actions)
+            grind += actions * _recipe_seconds(r, self.player) / 3600
+        return need, grind
+
+    def _recipe_rest_hours(self, skill: str, spans: list[tuple[float, float, list]], pick: list[int],
+                           stock: dict[str, int], memo: dict) -> float:
+        """What a choice of recipes costs the plan: making them, and gathering the whole of what the stock lacks the
+        way Context._gather will (one gatherer plan: shared drops, levels trained first, coins earned)."""
+        need, grind = self._recipe_need(self._recipe_stretches(spans, pick))
+        short = {m: n - min(n, stock.get(m, 0)) for m, n in need.items() if n > stock.get(m, 0)}
+        if not short:
+            return grind
+        key = (tuple(sorted(short.items())), round(grind, 6))
+        if key not in memo:
+            g = self.gatherer.plan(short, stock, training=skill, play_before=grind)
+            coins, _ = self.cover_coins(g.coins)
+            # An input with no source (g.short) can't be priced: such a choice loses to any that can be.
+            memo[key] = grind + g.hours + max(coins, 0.0) / gathering.COINS_PER_HOUR \
+                + (float("inf") if g.short else 0.0)
+        return memo[key]
 
     def _gather(self, plan: LevelPlan, stock: dict[str, int] | None = None, skill: str = "",
                 grind_xp: float = 0.0) -> None:
