@@ -74,12 +74,68 @@ def test_the_fallback_is_flagged():
 
 
 def test_no_route_keeps_the_constant():
-    """A rune altar's way in (the ruins) has no known far end in the table: the planner keeps its own trip."""
+    """Without a talisman (or a stand-in) and without the Abyss a rune altar has no way in: the planner keeps its own
+    trip. With the talisman the ruins open and the trip is measured."""
     assert travel.bank_trip("air altar", _player()) is None
     recipe = {"skill": "Runecraft", "output": "Air rune", "facility": "Runecrafting altar (elemental)",
               "materials": [["Pure essence", 1]]}
     _, how = processing.trip_seconds(recipe, _player())
     assert how.endswith("(ASSUMED)")
+    for key in ("Air talisman", "Omni-tiara", "Elemental talisman", "Wicked hood"):
+        trip = travel.bank_trip("air altar", _player(items=[key]))
+        assert trip is not None and any("Air ruins" in s.text for s in trip.back), key
+    assert travel.bank_trip("nature altar", _player(items=["Elemental talisman"])) is None  # elemental runes only
+
+
+def _abyss_player(level: int = 99, quests=("Enter the Abyss (miniquest)",), nexus: int = 0) -> PlayerState:
+    p = _player(level=level, quests=quests)
+    p.vars["ARCH_RELIC_NEXUS_MOD_UNLOCKED"] = nexus
+    return p
+
+
+def test_the_abyss_takes_a_player_to_any_altar_without_a_talisman():
+    """The Mage of Zamorak (after the miniquest) into the outer ring, an obstacle (a skill at 30), a rift to the
+    altar; Nexus Mod lands in the centre; the cosmic rift wants Lost City too."""
+    trip = travel.bank_trip("nature altar", _abyss_player())
+    assert trip is not None
+    kinds = [s.kind for s in trip.back]
+    assert kinds.index("abyss teleport") < kinds.index("abyss obstacle") < kinds.index("rift")
+    assert any("Nature rift" in s.text for s in trip.back)
+    nexus = travel.bank_trip("nature altar", _abyss_player(nexus=1))
+    assert "abyss obstacle" not in [s.kind for s in nexus.back] and nexus.seconds < trip.seconds
+    assert travel.bank_trip("nature altar", _abyss_player(quests=())) is None
+    assert travel.bank_trip("nature altar", _abyss_player(level=20)) is None  # no skill at 30 for an obstacle
+    assert travel.bank_trip("cosmic altar", _abyss_player()) is None
+    assert travel.bank_trip("cosmic altar", _abyss_player(quests=("Enter the Abyss (miniquest)", "Lost City")))
+
+
+def test_prifddinas_fairy_ring_is_gated_and_joined_to_the_city():
+    """DJS lands in Prifddinas's streets (it had been a one-tile pocket beside the ring) and only after Plague's End,
+    arriving and leaving alike."""
+    t = travel.table()
+    djs = next(tp for tp in t.teleports if tp.kind == "fairy ring" and tp.destination == "DJS")
+    lode = next(tp for tp in t.teleports if tp.name == "Prifddinas Lodestone (spell)")
+    assert djs.set == lode.set
+    node = t.base_arrival + djs.arrival
+    for quests, offered in ((FAIRY, False), (FAIRY + ["Plague's End"], True)):
+        g = travel.graph(_player(quests=quests))
+        assert (node in {m for m, _, _ in g.adj.get(travel.FAIRY, [])}) is offered
+        assert (travel.FAIRY in {m for m, _, _ in g.adj.get(node, [])}) is offered
+    g = travel.graph(_player(quests=FAIRY + ["Plague's End"]))
+    dist, _ = travel._dijkstra(g, {node: 0.0})
+    banks = {p.index for p in t.by_kind["bank"]}
+    assert min(d for n, d in dist.items() if n in banks and n not in (travel.ANY,)) < 30  # a bank on foot
+
+
+def test_a_ring_that_must_be_built_reads_the_export():
+    t = travel.table()
+    cjs = next(tp for tp in t.teleports if tp.kind == "fairy ring" and tp.destination == "CJS")
+    p = _player(quests=["Legends' Quest"])
+    assert travel.meets(cjs.requirement, p) is None  # the export doesn't say
+    p.vars["FAIRYRING_KHARAZI_UNLOCKED"] = 0
+    assert travel.meets(cjs.requirement, p) is False
+    p.vars["FAIRYRING_KHARAZI_UNLOCKED"] = 1
+    assert travel.meets(cjs.requirement, p) is True
 
 
 def _tree_trip(player):

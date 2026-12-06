@@ -18,8 +18,8 @@ the guessed edges (`offset pair`, switchable with USE_OFFSET_PAIRS).
 
 What is ASSUMED, and said where it is used: lodestones are unlocked (the export doesn't carry them) except the two
 that must be built and those a quest opens; running the whole way, 2 tiles a game tick; a bank costs the same few
-seconds as a bank chest beside the work (trips.BANK_SECONDS["bank"]); edges and walks are two-way; a use of a
-teleport, network or edge takes the table's seconds (no page states them); a teleport item counts while it is held in
+seconds as a bank chest beside the work (trips.BANK_SECONDS["bank"]); walks are two-way, edges too unless the
+table marks one one-way; a use of a teleport, network or edge takes the table's seconds (no page states them); a teleport item counts while it is held in
 any inventory, by name, and is taken as carried (a round trip passes a bank, where a banked one could be picked up).
 Teleport charges and runes are named on the route (`Trip.consumes`), not costed.
 """
@@ -42,7 +42,6 @@ SECONDS_PER_TILE = 0.3  # running: 2 tiles a 0.6 s tick (ASSUMED: run energy kep
 USE_OFFSET_PAIRS = True  # the guessed dungeon pairings (edges flagged "offset pair")
 USE_MEASURED_TRIPS = True  # bank trips from the table; False = the planner's constants everywhere
 FALLBACK_FACTOR = 1.2  # a pair with no stored path: straight line x 1.2 (ASSUMED, flagged)
-EXACT_CANDIDATES = 4  # places tried exactly when the quick bound's best bank and place disagree
 # Skills as the table spells them -> as the planner does.
 SKILL_ALIASES = {"Runecrafting": "Runecraft"}
 ANY, FAIRY, SPIRIT = -1, -2, -3
@@ -194,6 +193,11 @@ def check(cond: dict, player: PlayerState, assume: Assume = Assume()) -> bool | 
         if any(r is True for r in results):
             return True
         return None if any(r is None for r in results) else False
+    if "all" in cond:
+        return meets(cond["all"], player, assume)
+    if "var" in cond:  # an exported variable (a ring built, a relic unlocked); not known when the export lacks it
+        value = (getattr(player, "vars", None) or {}).get(cond["var"])
+        return value >= cond.get("min", 1) if isinstance(value, int) and not isinstance(value, bool) else None
     if "skill" in cond:
         return assume.level(player, cond["skill"]) >= cond["level"]
     if "skills_total" in cond:
@@ -226,6 +230,10 @@ def describe(requirement: list[dict]) -> str:
     def one(c: dict) -> str:
         if "any" in c:
             return "one of (" + ", ".join(one(x) for x in c["any"]) + ")"
+        if "all" in c:
+            return " and ".join(one(x) for x in c["all"])
+        if "var" in c:
+            return c.get("text") or f"{c['var']} {c.get('min', 1)}+"
         if "skill" in c:
             return f"{c['skill']} {c['level']}"
         if "skills_total" in c:
@@ -254,23 +262,83 @@ class Step:
 
 @dataclass
 class Graph:
-    adj: dict[int, list[tuple[int, float, Step]]]
+    adj: dict[int, list[tuple[int, float, Step]]]    # what depends on the player: edges, teleports, networks
     radj: dict[int, list[tuple[int, float, Step]]]
     assumed: list[str]
+    walk: dict = field(default_factory=dict)          # walks, the same for everyone (shared, built once a table)
+    rwalk: dict = field(default_factory=dict)
+
+
+@cache
+def _relevant() -> tuple[frozenset, frozenset, frozenset, frozenset, frozenset]:
+    """What any requirement in the table names: skills, quests, items (lower case), achievements. A player's travel
+    answers depend on these alone, so answers are shared by every player (or copy) that agrees on them."""
+    t = table()
+    skills, quests, items, cheevos, variables = set(), set(), set(), set(), set()
+
+    def walk(conds):
+        for c in conds:
+            if "any" in c:
+                walk(c["any"])
+            if "all" in c:
+                walk(c["all"])
+            if "var" in c:
+                variables.add(c["var"])
+            if "skill" in c:
+                skills.add(SKILL_ALIASES.get(c["skill"], c["skill"]))
+            for s in c.get("skills_total", ()):
+                skills.add(SKILL_ALIASES.get(s, s))
+            if "quest" in c:
+                quests.add(c["quest"])
+            if "quest_started" in c:
+                quests.add(c["quest_started"])
+            if "item" in c:
+                items.add(c["item"].lower())
+            if "achievement" in c:
+                cheevos.add(c["achievement"])
+
+    for e in t.edges:
+        walk(e.requirement)
+    for tp in t.teleports:
+        walk(tp.requirement)
+    for net in t.networks.values():
+        walk(net.get("requirement", []))
+        walk(net.get("any_to_any", []))
+        for req in net.get("hubs", {}).values():
+            walk(req)
+    return frozenset(skills), frozenset(quests), frozenset(items), frozenset(cheevos), frozenset(variables)
 
 
 def _state_key(player: PlayerState) -> tuple:
-    return (tuple(sorted((k, v.level) for k, v in player.skills.items())),
-            tuple(sorted(q for q, v in player.quests.items() if v.done or v.status == QuestStatus.STARTED)),
-            player.holdings_state, sum(1 for a in player.achievements.values() if a.completed))
+    """The player's state as far as the table's requirements can see it (see _relevant)."""
+    skills, quests, items, cheevos, variables = _relevant()
+    held = player.__dict__.get("_travel_key_held")
+    if held is None or held[0] != player.holdings_state:
+        held = player.__dict__["_travel_key_held"] = (player.holdings_state,
+                                                      frozenset(i for i in items if _holds(player, i)))
+    qs = []
+    for q in sorted(quests):
+        v = player.quests.get(q)
+        if v is not None and (v.done or v.status == QuestStatus.STARTED):
+            qs.append((q, bool(v.done)))
+    return (tuple(player.level(s) for s in sorted(skills)), tuple(qs), held[1], player.quest_points,
+            tuple(sorted(a for a in cheevos if (x := player.achievements.get(a)) and x.completed)),
+            tuple((v, (getattr(player, "vars", None) or {}).get(v)) for v in sorted(variables)))
+
+
+_CACHE: dict[tuple, object] = {}
+CACHE_SIZE = 4096  # answers kept across players; cleared whole when full
 
 
 def _cached(player: PlayerState, key: tuple, make):
-    store = player.__dict__.setdefault("_travel_cache", {})
-    full = key + (_state_key(player), USE_OFFSET_PAIRS)
-    if full not in store:
-        store[full] = make()
-    return store[full]
+    """Answers are shared by every player whose travel-relevant state is the same (planning copies a player often:
+    joint plans, what-ifs), so they are kept per that state, not per player object."""
+    full = key + (_state_key(player), USE_OFFSET_PAIRS, USE_MEASURED_TRIPS, id(table()))
+    if full not in _CACHE:
+        if len(_CACHE) >= CACHE_SIZE:
+            _CACHE.clear()
+        _CACHE[full] = make()
+    return _CACHE[full]
 
 
 def graph(player: PlayerState, assume: Assume = Assume()) -> Graph | None:
@@ -280,6 +348,23 @@ def graph(player: PlayerState, assume: Assume = Assume()) -> Graph | None:
     return _cached(player, ("graph", assume), lambda: _build(t, player, assume))
 
 
+_WALKS: dict[int, dict] = {}
+
+
+def _walk_graph(t: Table) -> dict[int, list]:
+    """The walks as an adjacency (two-way, so it serves both directions): the bulk of the graph, built once."""
+    if id(t) in _WALKS:
+        return _WALKS[id(t)]
+    _WALKS.clear()
+    adj: dict[int, list] = defaultdict(list)
+    for a, b, tiles in t.walks:
+        step = Step("walk", f"walk {tiles} tiles", tiles)
+        adj[a].append((b, tiles * SECONDS_PER_TILE, step))
+        adj[b].append((a, tiles * SECONDS_PER_TILE, step))
+    _WALKS[id(t)] = dict(adj)
+    return _WALKS[id(t)]
+
+
 def _build(t: Table, player: PlayerState, assume: Assume) -> Graph:
     adj: dict[int, list] = defaultdict(list)
 
@@ -287,9 +372,6 @@ def _build(t: Table, player: PlayerState, assume: Assume) -> Graph:
         adj[a].append((b, seconds, step))
         if both:
             adj[b].append((a, seconds, step))
-
-    for a, b, tiles in t.walks:
-        link(a, b, tiles * SECONDS_PER_TILE, Step("walk", f"walk {tiles} tiles", tiles))
     for e in t.edges:
         if "offset pair" in e.flags and not USE_OFFSET_PAIRS:
             continue
@@ -301,9 +383,12 @@ def _build(t: Table, player: PlayerState, assume: Assume) -> Graph:
             flag = f"{e.name}: {describe(e.requirement)} (not known)"
         elif "offset pair" in e.flags:
             flag = f"{e.name} at {e.x},{e.y}: a guessed pairing (offset pair)"
-        what = {"climb": "climb", "gated door": "through", "hand": "through", "offset": "through"}.get(e.kind, "via")
+        what = {"climb": "climb", "gated door": "through", "hand": "through", "offset": "through",
+                "ruins": "enter", "abyss teleport": "teleport with the", "abyss obstacle": "cross the",
+                "rift": "through", "wall": "cross the"}.get(e.kind, "via")
+        what = what if what.endswith("the") else what + " the"
         link(t.base_edge + 2 * e.index, t.base_edge + 2 * e.index + 1, t.edge_seconds.get(e.kind, 3.0),
-             Step(e.kind, f"{what} the {e.name} at {e.x},{e.y}", flag=flag))
+             Step(e.kind, f"{what} {e.name} at {e.x},{e.y}", flag=flag), both="one-way" not in e.flags)
     fairy = meets(t.networks["fairy ring"]["requirement"], player, assume)
     spirit = meets(t.networks["spirit tree"]["requirement"], player, assume)
     any_to_any = meets(t.networks["spirit tree"]["any_to_any"], player, assume)
@@ -358,8 +443,10 @@ def _build(t: Table, player: PlayerState, assume: Assume) -> Graph:
                 "be built are flagged"),
                "teleport items held anywhere ASSUMED carried",
                "house teleports left out (the house's location isn't exported)",
-               "walks and edges two-way, uses of teleports and edges at the table's ASSUMED seconds"]
-    return Graph(adj, radj, assumed)
+               ("walks and edges two-way unless the table says one-way, uses of teleports and edges at the "
+                "table's ASSUMED seconds")]
+    walk = _walk_graph(t)
+    return Graph(dict(adj), dict(radj), assumed, walk, walk)
 
 
 def _and(a: bool | None, b: bool | None) -> bool | None:
@@ -368,11 +455,13 @@ def _and(a: bool | None, b: bool | None) -> bool | None:
     return None if a is None or b is None else True
 
 
-def _dijkstra(g: Graph, sources: dict[int, float], reverse: bool = False, sure_only: bool = False):
+def _dijkstra(g: Graph, sources: dict[int, float], reverse: bool = False, sure_only: bool = False,
+              limit: float = math.inf):
     """Seconds from the sources (forward) or to them (reverse), with the step taken into each node. Forward, the
     "anywhere" node is free from every source (a teleport can be cast where you stand); reverse, reaching it means
-    every node gets there at that cost (dist_to_target(n) = min(dist[n], dist[ANY]))."""
-    adj = g.radj if reverse else g.adj
+    every node gets there at that cost (dist_to_target(n) = min(dist[n], dist[ANY])). Nodes further than `limit`
+    are left out (the search stops there)."""
+    adjs = (g.rwalk, g.radj) if reverse else (g.walk, g.adj)
     dist: dict[int, float] = {}
     prev: dict[int, tuple[int, Step]] = {}
     heap = [(d, n) for n, d in sources.items()]
@@ -387,15 +476,18 @@ def _dijkstra(g: Graph, sources: dict[int, float], reverse: bool = False, sure_o
         d, n = heapq.heappop(heap)
         if n in dist:
             continue
+        if d > limit:
+            break
         dist[n] = d
-        for m, s, step in adj.get(n, ()):
-            if sure_only and step.flag:
-                continue
-            nd = d + s
-            if nd < best.get(m, math.inf):
-                best[m] = nd
-                prev[m] = (n, step)
-                heapq.heappush(heap, (nd, m))
+        for adj in adjs:
+            for m, s, step in adj.get(n, ()):
+                if sure_only and step.flag:
+                    continue
+                nd = d + s
+                if nd < best.get(m, math.inf):
+                    best[m] = nd
+                    prev[m] = (n, step)
+                    heapq.heappush(heap, (nd, m))
     return dist, prev
 
 
@@ -513,30 +605,75 @@ class Trip:
         return s
 
 
-def _trip_for(t: Table, g: Graph, place: Place, banks: set[int]):
-    """The best round trip from one place: (seconds, bank node, out steps, back steps)."""
-    fd, fp = _dijkstra(g, {place.index: 0.0})
+def _trip_for(t: Table, g: Graph, place: Place, banks: set[int], limit: float = math.inf):
+    """The best round trip from one place: (seconds, bank node, out steps, back steps); None when there is none
+    under `limit` seconds. The way back is searched whole, the way out only as far as could still beat `limit`."""
     rd, rp = _dijkstra(g, {place.index: 0.0}, reverse=True)
     any_back = rd.get(ANY, math.inf)
+    back_of = {b: min(rd.get(b, math.inf), any_back) for b in banks}
+    least_back = min(back_of.values(), default=math.inf)
+    if least_back == math.inf:
+        return None
+    fd, fp = _dijkstra(g, {place.index: 0.0}, limit=limit - least_back)
     best = None
     for b in banks:
-        if b not in fd:
+        if b not in fd or back_of[b] == math.inf:
             continue
-        back = min(rd.get(b, math.inf), any_back)
-        if back == math.inf:
-            continue
-        total = fd[b] + back
-        if best is None or total < best[0]:
+        total = fd[b] + back_of[b]
+        if total <= limit and (best is None or total < best[0] or (total == best[0] and b < best[1])):
             best = (total, b)
     if best is None:
         return None
     total, b = best
     out = _path(fp, b, False)
-    if rd.get(b, math.inf) <= any_back:
-        back = _path(rp, b, True)
-    else:
-        back = _path(rp, ANY, True)
+    back = _path(rp, b, True) if rd.get(b, math.inf) <= any_back else _path(rp, ANY, True)
     return total, b, out, back
+
+
+@dataclass
+class _Fields:
+    """Seconds to the nearest bank and from the nearest bank (any bank each way) for every node, with the searches'
+    steps: their sum is a lower bound on a round trip from there, and the trip itself when both ways reach the same
+    bank. Shared by every kind of place a player asks about."""
+    to_bank: dict
+    to_prev: dict
+    from_bank: dict
+    from_prev: dict
+
+    def bound(self, n: int) -> float:
+        return min(self.to_bank.get(n, math.inf), self.to_bank.get(ANY, math.inf)) + self.from_bank.get(n, math.inf)
+
+    def same_bank_trip(self, n: int):
+        """(seconds, bank, out steps, back steps) when the nearest bank out is the nearest bank back, else None."""
+        start = n if self.to_bank.get(n, math.inf) <= self.to_bank.get(ANY, math.inf) else ANY
+        if n not in self.from_bank or start not in self.to_bank:
+            return None
+        out_bank, back_bank = _origin(self.to_prev, start), _origin(self.from_prev, n)
+        if back_bank == ANY:  # back by a teleport from wherever the player banked
+            back_bank = out_bank
+        if out_bank == ANY or out_bank != back_bank:
+            return None
+        return (self.bound(n), out_bank, _path(self.to_prev, start, True), _path(self.from_prev, n, False))
+
+
+def _origin(prev, node: int) -> int | None:
+    """The bank a search's path to `node` starts from; ANY when the path starts with a teleport cast where the player
+    stands (any bank will do); None when nothing reached it."""
+    seen = set()
+    while node in prev and node not in seen:
+        seen.add(node)
+        n, step = prev[node]
+        if step.kind == "start":
+            return ANY
+        node = n
+    return node
+
+
+def _bank_fields(t: Table, g: Graph, banks: frozenset[int]) -> _Fields:
+    sources = {b: 0.0 for b in banks}
+    to_bank, to_prev = _dijkstra(g, sources, reverse=True)
+    from_bank, from_prev = _dijkstra(g, sources)
+    return _Fields(to_bank, to_prev, from_bank, from_prev)
 
 
 def bank_trip(kinds: str | list[str], player: PlayerState, deposit: bool = False,
@@ -564,39 +701,15 @@ def _bank_trip(t: Table, kinds: list[str], player: PlayerState, deposit: bool, a
     if not places:
         return None
     bank_kinds = ("bank", "deposit box") if deposit else ("bank",)
-    banks = {p.index for k in bank_kinds for p in t.by_kind.get(k, ())}
-    # quick bound: from all places at once, and back to all of them at once, labelled by the place
-    sources = {p.index: 0.0 for p in places}
-    fd, fp = _dijkstra(g, sources)
-    rd, rp = _dijkstra(g, sources, reverse=True)
-
-    def origin(prev, n, reverse):
-        seen = set()
-        while n in prev and n not in seen:
-            seen.add(n)
-            n = prev[n][0]
-        return n
-
-    bound = []
-    any_back = rd.get(ANY, math.inf)
-    for b in banks:
-        if b in fd:
-            back = min(rd.get(b, math.inf), any_back)
-            if back < math.inf:
-                bound.append((fd[b] + back, b))
-    if not bound:
-        return None
-    bound.sort()
-    candidates = []
-    for _, b in bound:
-        for n in (origin(fp, b, False), origin(rp, b if rd.get(b, math.inf) <= any_back else ANY, True)):
-            if 0 <= n < t.base_arrival and n not in candidates and t.places[n].kind in kinds:
-                candidates.append(n)
-        if len(candidates) >= EXACT_CANDIDATES:
-            break
+    banks = frozenset(p.index for k in bank_kinds for p in t.by_kind.get(k, ()))
+    # every place's lower bound (nearest bank each way), then exact searches in that order until none can win
+    fields = _cached(player, ("bank fields", deposit, assume), lambda: _bank_fields(t, g, banks))
+    order = sorted((fields.bound(p.index), p.index) for p in places)
     best = None
-    for n in candidates:
-        r = _trip_for(t, g, t.places[n], banks)
+    for lb, n in order:
+        if lb == math.inf or (best is not None and lb >= best[0][0]):
+            break
+        r = fields.same_bank_trip(n) or _trip_for(t, g, t.places[n], banks, best[0][0] if best else math.inf)
         if r and (best is None or r[0] < best[0][0]):
             best = (r, n)
     if best is None:
