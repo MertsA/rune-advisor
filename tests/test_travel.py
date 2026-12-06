@@ -186,3 +186,24 @@ def test_a_recipe_row_names_the_measured_trip():
         travel.USE_MEASURED_TRIPS = old
     text = " ".join(plain["assumptions"]) if isinstance(plain["assumptions"], list) else plain["assumptions"]
     assert "3 s bank trip (ASSUMED)" in text and "measured" not in text
+
+
+def test_a_network_of_its_own_joins_any_device_to_any_other():
+    """The Orthen teleportation devices: a network the table lists beside the fairy rings, any node to any other
+    through a hub of its own once each device is open (the export doesn't carry the devices' state: not known)."""
+    t = travel.table()
+    kind = "orthen teleportation device"
+    if kind not in t.networks:
+        pytest.skip("the table has no Orthen network")
+    nodes = [tp for tp in t.teleports if tp.kind == kind]
+    assert len(nodes) >= 4
+    hub = travel.OTHER_HUBS - sorted(n for n in t.networks if n not in ("fairy ring", "spirit tree")).index(kind)
+    p = _player()
+    p.skills.update({s: Skill(s, 99, xp_at(s, 99)) for s in ("Archaeology", "Runecraft", "Divination")})
+    assert not travel.graph(p).adj.get(hub)  # no associate qualification: no device works
+    from rune_advisor.models import Achievement
+    p.achievements = {n: Achievement(n, 0, True) for n in ("Qualification - Associate", "Know Thy Measure")}
+    g = travel.graph(p)
+    reached = {m for m, _, _ in g.adj.get(hub, [])}
+    assert reached == {t.base_arrival + tp.arrival for tp in nodes}
+    assert all(step.flag for _, _, step in g.adj[hub])  # each device's activation is not exported

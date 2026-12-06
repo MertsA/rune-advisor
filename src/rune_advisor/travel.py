@@ -7,7 +7,8 @@ teleport destinations with their set and arrival node; and walking distances in 
 arrival tiles, transport ends), measured once on the game's map during development. No map ships.
 
 For a player, `graph(player)` is a route graph in seconds: walks (tiles x SECONDS_PER_TILE), transport edges between
-their two ends (requirement checked), the fairy ring and spirit tree networks between their nodes, and teleports from
+their two ends (requirement checked), the fairy ring and spirit tree networks between their nodes (and any other
+network the table lists, such as the Orthen teleportation devices: any node to any other), and teleports from
 anywhere to their arrival for the teleports the player has (lodestones, spells by Magic level and spellbook quest,
 held items). A bank round trip is two legs searched separately (`bank_trip`): the place -> any bank, that bank ->
 back; the legs may use different means (a teleport out, a fairy ring back), and the answer names every step.
@@ -45,6 +46,7 @@ FALLBACK_FACTOR = 1.2  # a pair with no stored path: straight line x 1.2 (ASSUME
 # Skills as the table spells them -> as the planner does.
 SKILL_ALIASES = {"Runecrafting": "Runecraft"}
 ANY, FAIRY, SPIRIT = -1, -2, -3
+OTHER_HUBS = -4  # the table's other networks get -4, -5, ... in name order
 HOUSE_TEXT = "a house in that location"  # virtual nodes: "anywhere" (teleports), the two networks' hubs
 
 
@@ -393,11 +395,24 @@ def _build(t: Table, player: PlayerState, assume: Assume) -> Graph:
     spirit = meets(t.networks["spirit tree"]["requirement"], player, assume)
     any_to_any = meets(t.networks["spirit tree"]["any_to_any"], player, assume)
     hubs = {name: meets(req, player, assume) for name, req in t.networks["spirit tree"]["hubs"].items()}
+    # any other network (the Orthen teleportation devices): any node to any other, through a hub of its own
+    other = sorted(n for n in t.networks if n not in ("fairy ring", "spirit tree"))
+    other_hub = {name: OTHER_HUBS - i for i, name in enumerate(other)}
     trees = []
     for tp in t.teleports:
         node = t.base_arrival + tp.arrival
         ok = meets(tp.requirement, player, assume)
-        if tp.kind == "fairy ring":
+        if tp.kind in other_hub:
+            net = t.networks[tp.kind]
+            ok = _and(ok, meets(net["requirement"], player, assume))
+            if ok is False:
+                continue
+            flag = None if ok else f"{tp.name} {tp.destination}: {describe(net['requirement'] + tp.requirement)} " \
+                                   f"(not known)"
+            hub = other_hub[tp.kind]
+            link(node, hub, net["seconds"], Step(tp.kind, f"{tp.name} from {tp.destination}", flag=flag), both=False)
+            link(hub, node, 0.0, Step(tp.kind, f"to {tp.destination}", flag=flag), both=False)
+        elif tp.kind == "fairy ring":
             ok = _and(ok, fairy)
             if ok is False:
                 continue
