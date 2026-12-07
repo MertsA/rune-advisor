@@ -5179,7 +5179,8 @@ def test_vars_tests_carry_reach_the_planner_by_name():
                        "ARCH_MATERIAL_STORAGE_UPGRADE", "ARCH_PRECISION_BASE_UPGRADE", "FAIRYRINGS_SLAYGUILD_RING",
                        "FAIRYRING_FENMOOR_UNLOCKED", "INVENT_BLUEPRINT_AUTO_SCREENER_ACQUIRED", "DINO_HERB_BAG_UNLOCKED",
                        "PLAYER_FORT_BUILDING_WALLS_COMPLETE", "DINO_BASE_CAMP_BUILDING_TIER_TOTEM",
-                       "TPR_SHADOW_DELVER"]  # Sliske's gift: the travel table's Shadow Dungeon ladder
+                       "TPR_SHADOW_DELVER",  # Sliske's gift: the travel table's Shadow Dungeon ladder
+                       "RC_TIMETEMPLE_ACCESS"]  # the time ruins anchored: the travel table's Time ruins and rift
     assert [n for n in read_by_planner if n not in exact] == []
 
 
