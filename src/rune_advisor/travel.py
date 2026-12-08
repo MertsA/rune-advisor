@@ -35,7 +35,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cache
 
-from . import datapkg
+from . import datapkg, keyring
 from .models import PlayerState, QuestStatus
 
 TABLE = "travel.json.gz"
@@ -212,6 +212,11 @@ def check(cond: dict, player: PlayerState, assume: Assume = Assume()) -> bool | 
         return player.quest_points >= cond["quest_points"]
     if "item" in cond:
         return _holds(player, cond["item"])
+    if "key" in cond:  # a key held, or on the steel key ring (keyring.py); not known when the ring isn't exported
+        if _holds(player, cond["key"]):
+            return True
+        ring = keyring.on_ring(player)
+        return None if ring is None else cond["key"] in ring
     if "achievement" in cond:
         a = player.achievements.get(cond["achievement"])
         return bool(a and a.completed)
@@ -242,6 +247,8 @@ def describe(requirement: list[dict]) -> str:
             return f"{' + '.join(c['skills_total'])} {c['level']}"
         if "quest_started" in c:
             return f"{c['quest_started']} started"
+        if "key" in c:
+            return f"{c['key']} (held or on the key ring)"
         for k in ("quest", "item", "achievement", "lodestone"):
             if k in c:
                 return str(c[k])
@@ -296,6 +303,8 @@ def _relevant() -> tuple[frozenset, frozenset, frozenset, frozenset, frozenset]:
                 quests.add(c["quest_started"])
             if "item" in c:
                 items.add(c["item"].lower())
+            if "key" in c:
+                items.add(c["key"].lower())
             if "achievement" in c:
                 cheevos.add(c["achievement"])
 
@@ -323,7 +332,9 @@ def _state_key(player: PlayerState) -> tuple:
         v = player.quests.get(q)
         if v is not None and (v.done or v.status == QuestStatus.STARTED):
             qs.append((q, bool(v.done)))
+    ring = keyring.on_ring(player)
     return (tuple(player.level(s) for s in sorted(skills)), tuple(qs), held[1], player.quest_points,
+            None if ring is None else tuple(sorted(ring)),
             tuple(sorted(a for a in cheevos if (x := player.achievements.get(a)) and x.completed)),
             tuple((v, (getattr(player, "vars", None) or {}).get(v)) for v in sorted(variables)))
 

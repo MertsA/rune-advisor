@@ -207,3 +207,38 @@ def test_a_network_of_its_own_joins_any_device_to_any_other():
     reached = {m for m, _, _ in g.adj.get(hub, [])}
     assert reached == {t.base_arrival + tp.arrival for tp in nodes}
     assert all(step.flag for _, _, step in g.adj[hub])  # each device's activation is not exported
+
+
+def test_a_key_on_the_steel_key_ring_opens_its_door():
+    """The ring's keys are the tests of "Are You The Keymaster?" (one bit each): a key on it counts as held."""
+    from rune_advisor import keyring
+    from rune_advisor.models import Achievement
+    tests = [{"kind": "varBit", "description": k, "complete": k == "Dusty key"} for k in keyring.KEYS]
+    p = _player()
+    cond = {"key": "Dusty key"}
+    assert travel.check(cond, p) is None  # nothing exported about the ring: unknown
+    p.achievements = {keyring.ACHIEVEMENT: Achievement(keyring.ACHIEVEMENT, 0, False, requirements=tests)}
+    assert keyring.on_ring(p) == {"Dusty key"}
+    assert travel.check(cond, p) is True
+    assert travel.check({"key": "Brass key"}, p) is False
+    assert travel.check({"key": "Brass key"}, _player(items=["Brass key"])) is True
+    p.achievements = {keyring.ACHIEVEMENT: Achievement(keyring.ACHIEVEMENT, 0, True)}
+    assert keyring.on_ring(p) == set(keyring.KEYS)
+
+
+def test_key_doors_in_the_table_name_their_key():
+    """Every door a ring key opens is gated on the key condition, never on the item alone."""
+    from rune_advisor import keyring
+    t = travel.table()
+
+    def keys(conds):
+        for c in conds:
+            yield from keys(c.get("any", []) + c.get("all", []))
+            if "key" in c:
+                yield c["key"]
+            if c.get("item") in keyring.KEYS:
+                raise AssertionError(f"{c['item']} is tested as an item")
+
+    used = {k for e in t.edges for k in keys(e.requirement)}
+    assert used <= set(keyring.KEYS)
+    assert {"Brass key", "Dusty key", "New key", "Shortcut key"} <= used
