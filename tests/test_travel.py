@@ -305,3 +305,19 @@ def test_a_balloon_flies_only_to_unlocked_destinations():
     assert ("Taverley", "Varrock") in routes and not routes[("Taverley", "Varrock")].flag
     assert ("Taverley", "Castle Wars") not in routes
     assert routes[("Taverley", "Varrock")].consumes[0][:2] == ("Balloon log charges", 3)
+
+
+def test_a_rope_rack_makes_the_eagle_free():
+    """A consumed item may name what makes it free: a flight from an eyrie with its rope rack built uses no rope;
+    with the rack not exported the rope stays, saying so."""
+    from rune_advisor.travel import _used
+    rope = [["Rope", 1, "used on the eagle", [{"var": "CONSTRUCTION_SHORTCUT_PEAK_EAGLE", "text": "the rack built"}]]]
+    p = _player()
+    p.vars = {"CONSTRUCTION_SHORTCUT_PEAK_EAGLE": 1}
+    assert _used(rope, p) == ()
+    p.vars = {"CONSTRUCTION_SHORTCUT_PEAK_EAGLE": 0}
+    assert _used(rope, p) == (("Rope", 1, "used on the eagle"),)
+    p.vars = {}
+    (item, n, note), = _used(rope, p)
+    assert item == "Rope" and "free if the rack built (not known)" in note
+    assert _used([["Coins", 5, "fare"]], p) == (("Coins", 5, "fare"),)

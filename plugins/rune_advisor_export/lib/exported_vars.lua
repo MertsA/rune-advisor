@@ -104,6 +104,10 @@ M.FIELDS = {
     { "FAIRYRING_THE_LOST_GROVE_UNLOCKED", 1, "bit" },
     { "FT3_MOS_LE_HARMLESS_BRIDGE_1", 1, "bit" },
     { "FT3_MOS_LE_HARMLESS_BRIDGE_2", 1, "bit" },
+    -- Rope racks built at the eagles' eyries (Eagles' Peak, Karamja, Feldip): a free rope for each flight from there
+    { "CONSTRUCTION_SHORTCUT_PEAK_EAGLE", 1, "bit" },
+    { "CONSTRUCTION_SHORTCUT_KARAMJA_EAGLE", 1, "bit" },
+    { "CONSTRUCTION_SHORTCUT_OOGLOG_EAGLE", 1, "bit" },
     { "MAGIC_ADVANCE_TIME_CHARGES_REMAINING", 4, "bit" }, -- Advance Time casts left this week (3 a week)
     -- The Dream of Iaia's skilling stations: whether each is built, and the xp still stored in it
     { "QUEST_EGW_FINALE_REWARD_STATION_STATE_CONSTRUCTION", 1, "bit" },

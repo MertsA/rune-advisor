@@ -243,6 +243,23 @@ def check(cond: dict, player: PlayerState, assume: Assume = Assume()) -> bool | 
     return None
 
 
+def _used(consumes, player: PlayerState, assume: Assume = Assume()) -> tuple:
+    """What a trip uses up, as (item, count, note) tuples. An entry may carry a fourth element, a requirement under
+    which it is free (a rope rack built at an eagles' eyrie): left out when that is met, kept and said when it can't
+    be told."""
+    out = []
+    for c in consumes:
+        item, n, note, *free = c
+        if free:
+            ok = meets(free[0], player, assume)
+            if ok is True:
+                continue
+            if ok is None:
+                note = f"{note}; free if {describe(free[0])} (not known)"
+        out.append((item, n, note))
+    return tuple(out)
+
+
 def meets(requirement: list[dict], player: PlayerState, assume: Assume = Assume()) -> bool | None:
     """All conditions: False if any fails, None if none fails but one can't be tested."""
     results = [check(c, player, assume) for c in requirement]
@@ -342,6 +359,8 @@ def _relevant() -> tuple[frozenset, frozenset, frozenset, frozenset, frozenset, 
             walk(req)
         for r in net.get("routes", []):
             walk(r[4])
+        for c in net.get("consumes", []) + [c for r in net.get("routes", []) for c in r[3] or []]:
+            walk(c[3] if len(c) > 3 else [])
     return (frozenset(skills), frozenset(quests), frozenset(items), frozenset(cheevos), frozenset(variables),
             frozenset(tests))
 
@@ -453,7 +472,7 @@ def _build(t: Table, player: PlayerState, assume: Assume) -> Graph:
                                    f"(not known)"
             hub = other_hub[tp.kind]
             link(node, hub, net["seconds"], Step(tp.kind, f"{tp.name} from {tp.destination}",
-                                                 consumes=tuple(map(tuple, net.get("consumes", []))), flag=flag),
+                                                 consumes=_used(net.get("consumes", []), player, assume), flag=flag),
                  both=False)
             link(hub, node, 0.0, Step(tp.kind, f"to {tp.destination}", flag=flag), both=False)
         elif tp.kind == "fairy ring":
@@ -495,7 +514,8 @@ def _build(t: Table, player: PlayerState, assume: Assume) -> Graph:
                                     f"(not known)")
             used = net.get("consumes", []) if consumes is None else consumes
             link(na, nb, net["seconds"] if sec is None else sec,
-                 Step(key, f"{tpa.name} from {a} to {b}", consumes=tuple(map(tuple, used)), flag=flag), both=False)
+                 Step(key, f"{tpa.name} from {a} to {b}", consumes=_used(used, player, assume), flag=flag),
+                 both=False)
     # spirit trees: any to any after The Path of Glouphrie, else each tree to and from the hubs the player has
     sec = t.networks["spirit tree"]["seconds"]
     for tp, node, ok in trees:
