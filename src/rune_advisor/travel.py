@@ -7,8 +7,10 @@ teleport destinations with their set and arrival node; and walking distances in 
 arrival tiles, transport ends), measured once on the game's map during development. No map ships.
 
 For a player, `graph(player)` is a route graph in seconds: walks (tiles x SECONDS_PER_TILE), transport edges between
-their two ends (requirement checked), the fairy ring and spirit tree networks between their nodes (and any other
-network the table lists, such as the Orthen teleportation devices: any node to any other), and teleports from
+their two ends (requirement checked; an edge may join a set to itself: a ride between places one could walk
+between), the fairy ring and spirit tree networks between their nodes (and any other network the table lists: the
+Orthen teleportation devices and gnome gliders any node to any other, charter ships, magic carpets, balloons, canoes
+and eagles only along their listed routes, each trip naming what it takes, a fare or a log), and teleports from
 anywhere to their arrival for the teleports the player has (lodestones, spells by Magic level and spellbook quest,
 held items). A bank round trip is two legs searched separately (`bank_trip`): the place -> any bank, that bank ->
 back; the legs may use different means (a teleport out, a fairy ring back), and the answer names every step.
@@ -186,6 +188,20 @@ def _holds(player: PlayerState, item: str) -> bool:
     return low in names or any(n.startswith(low + " (") for n in names)
 
 
+def _test_done(player: PlayerState, achievement: str, test: str) -> bool | None:
+    """One of an achievement's tests: met when the achievement is complete (its tests aren't sent then), else the
+    test's own state; None when the export has neither (no achievement data, or no test by that description)."""
+    a = (getattr(player, "achievements", None) or {}).get(achievement)
+    if a is None:
+        return None
+    if a.completed:
+        return True
+    for r in a.requirements or []:
+        if r.get("description") == test:
+            return bool(r.get("complete"))
+    return None
+
+
 def check(cond: dict, player: PlayerState, assume: Assume = Assume()) -> bool | None:
     """True / False for a condition the planner can test; None for one it can't (free text, a lodestone to build)."""
     if cond.get("unknown"):
@@ -217,6 +233,8 @@ def check(cond: dict, player: PlayerState, assume: Assume = Assume()) -> bool | 
             return True
         ring = keyring.on_ring(player)
         return None if ring is None else cond["key"] in ring
+    if "achievement_test" in cond:  # one test of an achievement, named by its description (a balloon route unlocked)
+        return _test_done(player, cond["achievement_test"], cond["test"])
     if "achievement" in cond:
         a = player.achievements.get(cond["achievement"])
         return bool(a and a.completed)
@@ -249,6 +267,8 @@ def describe(requirement: list[dict]) -> str:
             return f"{c['quest_started']} started"
         if "key" in c:
             return f"{c['key']} (held or on the key ring)"
+        if "achievement_test" in c:
+            return c.get("text") or f"{c['achievement_test']}: {c['test']}"
         for k in ("quest", "item", "achievement", "lodestone"):
             if k in c:
                 return str(c[k])
@@ -279,11 +299,12 @@ class Graph:
 
 
 @cache
-def _relevant() -> tuple[frozenset, frozenset, frozenset, frozenset, frozenset]:
-    """What any requirement in the table names: skills, quests, items (lower case), achievements. A player's travel
-    answers depend on these alone, so answers are shared by every player (or copy) that agrees on them."""
+def _relevant() -> tuple[frozenset, frozenset, frozenset, frozenset, frozenset, frozenset]:
+    """What any requirement in the table names: skills, quests, items (lower case), achievements, variables and
+    achievement tests. A player's travel answers depend on these alone, so answers are shared by every player (or
+    copy) that agrees on them."""
     t = table()
-    skills, quests, items, cheevos, variables = set(), set(), set(), set(), set()
+    skills, quests, items, cheevos, variables, tests = set(), set(), set(), set(), set(), set()
 
     def walk(conds):
         for c in conds:
@@ -307,6 +328,8 @@ def _relevant() -> tuple[frozenset, frozenset, frozenset, frozenset, frozenset]:
                 items.add(c["key"].lower())
             if "achievement" in c:
                 cheevos.add(c["achievement"])
+            if "achievement_test" in c:
+                tests.add((c["achievement_test"], c["test"]))
 
     for e in t.edges:
         walk(e.requirement)
@@ -317,12 +340,15 @@ def _relevant() -> tuple[frozenset, frozenset, frozenset, frozenset, frozenset]:
         walk(net.get("any_to_any", []))
         for req in net.get("hubs", {}).values():
             walk(req)
-    return frozenset(skills), frozenset(quests), frozenset(items), frozenset(cheevos), frozenset(variables)
+        for r in net.get("routes", []):
+            walk(r[4])
+    return (frozenset(skills), frozenset(quests), frozenset(items), frozenset(cheevos), frozenset(variables),
+            frozenset(tests))
 
 
 def _state_key(player: PlayerState) -> tuple:
     """The player's state as far as the table's requirements can see it (see _relevant)."""
-    skills, quests, items, cheevos, variables = _relevant()
+    skills, quests, items, cheevos, variables, tests = _relevant()
     held = player.__dict__.get("_travel_key_held")
     if held is None or held[0] != player.holdings_state:
         held = player.__dict__["_travel_key_held"] = (player.holdings_state,
@@ -336,7 +362,8 @@ def _state_key(player: PlayerState) -> tuple:
     return (tuple(player.level(s) for s in sorted(skills)), tuple(qs), held[1], player.quest_points,
             None if ring is None else tuple(sorted(ring)),
             tuple(sorted(a for a in cheevos if (x := player.achievements.get(a)) and x.completed)),
-            tuple((v, (getattr(player, "vars", None) or {}).get(v)) for v in sorted(variables)))
+            tuple((v, (getattr(player, "vars", None) or {}).get(v)) for v in sorted(variables)),
+            tuple(_test_done(player, a, s) for a, s in sorted(tests)))
 
 
 _CACHE: dict[tuple, object] = {}
@@ -409,6 +436,7 @@ def _build(t: Table, player: PlayerState, assume: Assume) -> Graph:
     # any other network (the Orthen teleportation devices): any node to any other, through a hub of its own
     other = sorted(n for n in t.networks if n not in ("fairy ring", "spirit tree"))
     other_hub = {name: OTHER_HUBS - i for i, name in enumerate(other)}
+    stops: dict[str, dict[str, tuple]] = defaultdict(dict)  # a network with routes: destination -> (node, ok, stop)
     trees = []
     for tp in t.teleports:
         node = t.base_arrival + tp.arrival
@@ -418,10 +446,15 @@ def _build(t: Table, player: PlayerState, assume: Assume) -> Graph:
             ok = _and(ok, meets(net["requirement"], player, assume))
             if ok is False:
                 continue
+            if "routes" in net:  # only the listed routes (charters, carpets, canoes, eagles): linked below
+                stops[tp.kind][tp.destination] = (node, ok, tp)
+                continue
             flag = None if ok else f"{tp.name} {tp.destination}: {describe(net['requirement'] + tp.requirement)} " \
                                    f"(not known)"
             hub = other_hub[tp.kind]
-            link(node, hub, net["seconds"], Step(tp.kind, f"{tp.name} from {tp.destination}", flag=flag), both=False)
+            link(node, hub, net["seconds"], Step(tp.kind, f"{tp.name} from {tp.destination}",
+                                                 consumes=tuple(map(tuple, net.get("consumes", []))), flag=flag),
+                 both=False)
             link(hub, node, 0.0, Step(tp.kind, f"to {tp.destination}", flag=flag), both=False)
         elif tp.kind == "fairy ring":
             ok = _and(ok, fairy)
@@ -446,6 +479,23 @@ def _build(t: Table, player: PlayerState, assume: Assume) -> Graph:
             label = tp.name if tp.destination in ("", tp.name) else f"{tp.name} ({tp.destination})"
             link(ANY, node, tp.seconds, Step("teleport", label, consumes=tuple(map(tuple, tp.consumes)), flag=flag),
                  both=False)
+    # networks with routes: each route [from, to, seconds or None, consumes or None, requirement] one-way between its
+    # two stops (None = the network's own seconds / consumes)
+    for key, by_dest in stops.items():
+        net = t.networks[key]
+        for a, b, sec, consumes, req in net["routes"]:
+            if a not in by_dest or b not in by_dest:
+                continue
+            (na, oka, tpa), (nb, okb, tpb) = by_dest[a], by_dest[b]
+            ok = _and(_and(oka, okb), meets(req, player, assume))
+            if ok is False:
+                continue
+            flag = None if ok else (f"{tpa.name} {a} to {b}: "
+                                    f"{describe(net['requirement'] + tpa.requirement + tpb.requirement + req)} "
+                                    f"(not known)")
+            used = net.get("consumes", []) if consumes is None else consumes
+            link(na, nb, net["seconds"] if sec is None else sec,
+                 Step(key, f"{tpa.name} from {a} to {b}", consumes=tuple(map(tuple, used)), flag=flag), both=False)
     # spirit trees: any to any after The Path of Glouphrie, else each tree to and from the hubs the player has
     sec = t.networks["spirit tree"]["seconds"]
     for tp, node, ok in trees:

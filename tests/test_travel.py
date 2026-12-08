@@ -242,3 +242,66 @@ def test_key_doors_in_the_table_name_their_key():
     used = {k for e in t.edges for k in keys(e.requirement)}
     assert used <= set(keyring.KEYS)
     assert {"Brass key", "Dusty key", "New key", "Shortcut key"} <= used
+
+
+def test_an_achievement_test_reads_one_route_unlock():
+    """Balloon destinations are the tests of "Around the World in Six Ways" (one var bit each, named by the test's
+    description): met when the achievement is done, else the test's own state, unknown with no achievement data."""
+    from rune_advisor.models import Achievement
+    a = "Around the World in Six Ways"
+    cond = {"achievement_test": a, "test": "Varrock (10 willow logs)"}
+    p = _player()
+    assert travel.check(cond, p) is None
+    tests = [{"kind": "varBit", "description": "Varrock (10 willow logs)", "complete": True},
+             {"kind": "varBit", "description": "Castle Wars (10 yew logs)", "complete": False}]
+    p.achievements = {a: Achievement(a, 0, False, requirements=tests)}
+    assert travel.check(cond, p) is True
+    assert travel.check({"achievement_test": a, "test": "Castle Wars (10 yew logs)"}, p) is False
+    assert travel.check({"achievement_test": a, "test": "Nowhere"}, p) is None
+    p.achievements = {a: Achievement(a, 0, True)}
+    assert travel.check({"achievement_test": a, "test": "Castle Wars (10 yew logs)"}, p) is True
+
+
+def _route_steps(g, t, kind):
+    """(from destination, to destination) -> step for every route link of a network in a player's graph."""
+    node_dest = {t.base_arrival + tp.arrival: tp.destination for tp in t.teleports if tp.kind == kind}
+    return {(node_dest[a], node_dest[b]): step for a, outs in g.adj.items() if a in node_dest
+            for b, _, step in outs if b in node_dest and step.kind == kind}
+
+
+def test_routed_networks_follow_their_routes():
+    """Charters, carpets, canoes, balloons, eagles and gliders join only their listed routes: a glider can land at
+    Lemanto Andra but not leave it, a canoe's reach grows with Woodcutting, a charter names its fare."""
+    t = travel.table()
+    if "charter ship" not in t.networks:
+        pytest.skip("the table has no routed networks")
+    p = _player(quests=["The Grand Tree", "Cabin Fever", "Priest in Peril"])
+    p.skills["Woodcutting"] = Skill("Woodcutting", 27, xp_at("Woodcutting", 27))
+    g = travel.graph(p)
+    glider = _route_steps(g, t, "gnome glider")
+    assert ("Kar-Hewo (Al Kharid)", "Lemanto Andra (Varrock Dig Site)") in glider
+    assert not [k for k in glider if k[0] == "Lemanto Andra (Varrock Dig Site)"]
+    canoe = _route_steps(g, t, "river lum canoe")
+    assert ("Lumbridge", "Barbarian Village") in canoe and ("Lumbridge", "Edgeville") not in canoe
+    charter = _route_steps(g, t, "charter ship")
+    step = charter[("Port Sarim", "Catherby")]
+    assert step.consumes and step.consumes[0][0] == "Coins"
+    assert not [k for k in charter if "Port Tyras" in k]  # Regicide not started
+
+
+def test_a_balloon_flies_only_to_unlocked_destinations():
+    from rune_advisor.models import Achievement
+    t = travel.table()
+    if "hot air balloon" not in t.networks:
+        pytest.skip("the table has no balloon network")
+    a = "Around the World in Six Ways"
+    p = _player(quests=["Enlightened Journey"])
+    p.skills["Firemaking"] = Skill("Firemaking", 99, xp_at("Firemaking", 99))
+    tests = [{"kind": "varBit", "description": d, "complete": d.startswith("Varrock")}
+             for d in ("Crafting Guild (10 oak logs)", "Varrock (10 willow logs)", "Castle Wars (10 yew logs)",
+                       "Grand Tree (3 magic logs)")]
+    p.achievements = {a: Achievement(a, 0, False, requirements=tests)}
+    routes = _route_steps(travel.graph(p), t, "hot air balloon")
+    assert ("Taverley", "Varrock") in routes and not routes[("Taverley", "Varrock")].flag
+    assert ("Taverley", "Castle Wars") not in routes
+    assert routes[("Taverley", "Varrock")].consumes[0][:2] == ("Balloon log charges", 3)
