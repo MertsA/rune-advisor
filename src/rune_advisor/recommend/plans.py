@@ -18,7 +18,7 @@ from ..sources.plugin_db import SKILLTYPE_TO_NAME
 from ..cost import WIKI_SKILL_NAMES
 from ..xp import SKILL_ALIASES, lamp_xp, level_cap, xp_at
 from .base import Context
-from .. import blessings, hets_oasis, invention, requirements, respect
+from .. import blessings, garden_of_kharid, hets_oasis, invention, requirements, respect
 from ..reputation import BEST_REP_PER_HOUR, FACTION_ACHIEVEMENTS
 from . import gathering
 
@@ -796,6 +796,62 @@ def dundee_plan(ctx: Context, name: str) -> Plan:
     return plan
 
 
+def favour_plan(ctx: Context, name: str) -> Plan:
+    """The Garden of Kharid's achievements: Sydekix's unlocks still to buy, the favour for them earned by herb runs
+    (garden_of_kharid.py), the Farming levels the unlocks want paid first."""
+    gk = garden_of_kharid
+    p = ctx.player
+    a = p.achievements.get(name)
+    if a is not None and a.completed:
+        return Plan()
+    buys = gk.purchases(p, name)
+    if not buys:
+        return Plan()
+    plan = Plan(needs_membership=True)
+    scope = Paid()
+    for lv in sorted({b.level for b in buys} | {gk.MIN_LEVEL}):
+        plan.add(scope.level(ctx, "Farming", lv))
+    parts = gk.stretches(ctx, name)
+    total = sum(b.favour for b in buys)
+    held = gk.balance(p)
+    if any(s.choice is None for s in parts):
+        hours = max(0, total - held) * DEFAULT_SECONDS_PER_TALLY_UNIT / 3600 / 100
+        plan.hours += hours
+        plan.guessed_hours += hours
+        plan.uncertain = True
+        plan.needs.append(f"{max(0, total - held):,} Crux Eqal favour")
+        plan.unknowns.append("no herb seed the gatherer sources: favour guessed")
+        return plan
+    goals = goal_levels(ctx)
+    goal = goals.get("Farming")
+    farming_xp = sum(s.xp for s in parts)
+    useful = 0.0
+    if goal and "Farming" in p.skills:
+        useful = xp_hours_saved(ctx, "Farming", min(farming_xp, max(0, xp_at("Farming", goal) - p.skills["Farming"].xp)))
+    hours = sum(s.hours for s in parts)
+    runs = sum(s.runs for s in parts)
+    grow = gk.SPEEDY_MINUTES if gk.owned(p, "Speedy Growth") else gk.GROW_MINUTES
+    plan.hours += hours
+    plan.reward_hours += useful
+    plan.calendar_hours = max(plan.calendar_hours, runs * grow / 60)
+    plan.skills |= {"Farming"}
+    plan.needs.append(f"{max(0, total - held):,} more Crux Eqal favour ({held:,} held): ~{runs:.0f} herb runs, "
+                      f"~{hours:.1f}h")
+    for s in parts:
+        c = s.choice
+        plan.steps.append(f"{s.favour:,.0f} favour at {s.seeds_a_patch} seed{'s' if s.seeds_a_patch > 1 else ''} a "
+                          f"patch: ~{s.runs:.1f} runs of {c.seed} ({c.favour:g} favour a seed, ~{c.hours * 3600:.0f} s "
+                          f"to get a seed), ~{s.hours:.1f}h; then buy {', '.join(s.buys)}"
+                          + (f" ({c.note})" if c.note else ""))
+    plan.steps.append(f"{farming_xp:,.0f} Farming xp on the way; the herbs aren't counted")
+    plan.unknowns.append(f"herb runs: patches and minutes a run are the planner's assumptions; {grow} min growth "
+                         "between runs is calendar time")
+    if any(s.choice.note for s in parts):
+        plan.uncertain = True
+    plan.runescore += a.runescore if a else 0
+    return plan
+
+
 @dataclass
 class Paid:
     """What an achievement's plan has already counted, so its parts don't count it again: a set of four boss feats
@@ -853,6 +909,8 @@ def achievement_plan(ctx: Context, name: str, _seen: set[str] | None = None, _pa
         return het_statue_plan(ctx)
     if name in hets_oasis.DUNDEE:
         return dundee_plan(ctx, name)
+    if name in garden_of_kharid.ACHIEVEMENTS:
+        return favour_plan(ctx, name)
 
     # Tests by group: the plans of the ones still open, and how many already pass. A group may need
     # only some of its tests (a.group_needs: "any 3 of these 10"), so the cheapest open ones fill the gap.

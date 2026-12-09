@@ -5399,3 +5399,35 @@ def test_dundee_upgrades_are_whirligigs_caught():
     p.vars[hets_oasis.CAUGHT_VAR] = 3200
     left = achievement_plan(ctx, name)
     assert left.hours == 0 and any("Increased catch rate" in s for s in left.steps)
+
+
+def test_garden_of_kharid_favour_by_herb_runs(monkeypatch):
+    """Sydekix's unlocks bought in order, each stretch of favour earned at the seeds a patch the tiers bought so far
+    allow, with the seed cheapest per favour; the tier comes from the tier-4 test's current value."""
+    from types import SimpleNamespace
+
+    from rune_advisor import garden_of_kharid as gk
+    from rune_advisor.models import Achievement, PlayerState, Skill
+    from rune_advisor.xp import xp_at
+
+    p = PlayerState(name="PlayerOne", members=True, ironman=True)
+    p.skills = {"Farming": Skill("Farming", 95, xp_at("Farming", 95))}
+    p.achievements = {"Power Planter II": Achievement("Power Planter II", 10, False, requirements=[
+        {"kind": "varTotal", "description": "", "totalValue": 4, "currentValue": 2, "complete": False}])}
+    p.vars = {gk.BALANCE_VAR: 700}
+    assert gk.tier(p) == 2
+    buys = gk.purchases(p, "Power Planter II")
+    assert [(b.name, b.favour, b.seeds_before) for b in buys] == [("Plant Power (Tier 3)", 7500, 4),
+                                                                   ("Plant Power (Tier 4)", 25000, 7)]
+    sidekick = gk.purchases(p, "A Druid's Sidekick")
+    assert sum(b.favour for b in sidekick) == 193_950 - 250 - 1200 and sidekick[-1].seeds_before == 10
+    # Two seeds: the cheap one wins per favour; the day's herb is their mean at 50 a seed.
+    choices = [gk.SeedChoice("Guam seed", 10, 30 / 3600, 100.0), gk.SeedChoice("Torstol seed", 45, 300 / 3600, 900.0)]
+    monkeypatch.setattr(gk, "seed_choices", lambda ctx, n: choices)
+    ctx = SimpleNamespace(player=p, gatherer=SimpleNamespace(patches=lambda patch: (9, 0, 8)))
+    parts = gk.stretches(ctx, "Power Planter II")
+    assert [s.favour for s in parts] == [6800, 25000]   # the 700 held go to the first
+    first = parts[0]
+    assert first.choice.seed == "Guam seed" and first.runs == pytest.approx(6800 / (9 * 4 * 10))
+    assert first.hours == pytest.approx(first.runs * (8 / 60 + 36 * 30 / 3600))
+    assert first.xp == pytest.approx(first.runs * 9 * 100)
