@@ -6,10 +6,15 @@ for the rest. An enriched memory (15% of harvests at level 1 up to 25% at 99) pa
 the chance a harvest brings a memory (MEMORY_CHANCE) and the ticks a conversion takes at a surface rift
 (CONVERT_TICKS: the Daemonheim craters' stated 2); both ASSUMED, as is the walk between rift and springs.
 
-Hall of Memories: a splash every 3 ticks (2 when re-clicked after each: "2-tick") pays the memory's xp and fills
-the jar by its share; a full jar is 3,400 xp at the unstable rift. Memories move every 40 ticks: the page's 13
-splashes a position idle, 20 two-ticked. A failed splash (half xp, nothing in the jar) has a chance by level that
-is on no page: none are counted, so these rows are an upper bound and say so.
+Hall of Memories (https://runescape.wiki/w/Hall_of_Memories, read 2026-12-09): a splash every 3 ticks (2 when
+re-clicked after each: "2-tick") pays the memory's xp and fills the jar by its share; a full jar is 3,400 xp at the
+unstable rift. Memories move every 40 ticks: the page's 13 splashes a position idle, 20 two-ticked, less the time
+moving to the type's next node (MOVE_SECONDS, ASSUMED from the memory-storage bot page's example of 5 s a cycle).
+A failed splash (half xp, nothing in the jar) has a chance by level that is on no page: none are counted, so these
+rows are an upper bound and say so. Memory-storage bots: the five named ones are one-off resources
+(hall_of_memories.py); backup bots, once those are done, are a row of their own from 95 (50 of each type, any
+near node will do, 10,000 xp a bot, boosted by xp modifiers per the wiki). The Sword of Edicts bot doubles faded
+memories' fill (read from Data Recovery's tests or DIVCHAMBER_RECOVERY_PROGRESS).
 
 The Arc's energy springs pay per harvest with nothing to convert. The Gate of Elidinis' shards pay 1.5 x level
 every 2 ticks, eight shards of ten a cycle. Colossi Divination is a cycle of seven murals: a memory stone charged
@@ -20,8 +25,9 @@ at a colony rift open one; a twin of each wisp row ("... with Guthixian Caches")
 (xp from the training guide's two figures, linear between; pace ASSUMED) and names the caches left for the
 Diviner's outfit (a 50% chance a cache at one missing item, the add-on among them).
 
-Not modelled: enriched springs and chronicle fragments, boons, the scrimshaws, core memory and
-knowledge fragments, memory-storage bots, the elder divination outfit's effects.
+Not modelled: enriched springs and chronicle fragments, boons, the scrimshaws, core memories and knowledge
+fragments (shared with the world, about once an hour; neither has a count on any page), the elder divination
+outfit's effects, the Cres bot's +1 energy a memory converted to energy.
 """
 
 from __future__ import annotations
@@ -162,27 +168,95 @@ def best_wisp(level: int) -> dict:
                key=lambda w: w["level"])
 
 
+RECOVERY_VAR = "DIVCHAMBER_RECOVERY_PROGRESS"  # 1 with the Aagi bot in hand, n + 1 once n named bots are recovered
+RECOVERY_ACHIEVEMENT = "Data Recovery"  # tests the variable at 2..6, one test a named bot
+NAMED_BOTS = 5
+MOVE_SECONDS = 5.0  # ASSUMED: following one memory type to its next node each position (the bot page's example)
+MIXED_MOVE_SECONDS = 1.0  # ASSUMED: any type will do, standing among three nodes (the bot page's spot)
+BOT_MEMORIES = 50  # of each of the five types, for a backup memory-storage bot
+BOT_XP = 10_000  # a backup bot handed to the Archivist; "can be increased by experience modifiers"
+BOT_SECONDS = 15.0  # ASSUMED: to the Archivist and back with each bot
+
+
+def recovered_bots(player: PlayerState) -> tuple[int | None, str]:
+    """(named memory-storage bots handed to the Archivist, how it is known); None when nothing says."""
+    v = getattr(player, "vars", None) or {}
+    if RECOVERY_VAR in v:
+        return max(0, min(NAMED_BOTS, int(v[RECOVERY_VAR]) - 1)), "exported"
+    a = (getattr(player, "achievements", None) or {}).get(RECOVERY_ACHIEVEMENT)
+    if a is not None:
+        if a.completed:
+            return NAMED_BOTS, f"{RECOVERY_ACHIEVEMENT} done"
+        done = max((int(r.get("currentValue") or 0) for r in a.requirements), default=0)
+        return max(0, min(NAMED_BOTS, done - 1)), f"{RECOVERY_ACHIEVEMENT}'s tests"
+    return None, "unknown"
+
+
+def _splash(memory: dict, mode: str) -> float:
+    h = data()["hall_of_memories"]
+    if ticks := (memory.get("splash_ticks") or {}).get(mode):
+        return ticks * 0.6
+    return h["move_ticks"] * 0.6 / h["splashes_per_position"][mode]
+
+
+def hall_splash_seconds(memory: dict, mode: str, move: float = MOVE_SECONDS) -> float:
+    """Seconds a splash of one memory type takes, the moves between positions counted (faded memories stay put)."""
+    h = data()["hall_of_memories"]
+    interval = _splash(memory, mode)
+    if memory.get("splash_ticks"):
+        return interval
+    position = h["move_ticks"] * 0.6
+    return interval * position / max(position - move, interval)
+
+
+def _fill(memory: dict, player: PlayerState) -> tuple[float, str | None]:
+    if memory["memory"] == "Faded" and (recovered_bots(player)[0] or 0) >= 4:
+        return 2 * memory["fill"], "faded memories fill 2% of a jar (the Sword of Edicts bot recovered)"
+    return memory["fill"], None
+
+
 def hall_rate(memory: dict, player: PlayerState, mode: str) -> tuple[float, list[str]]:
     """(xp an hour, assumptions) on one memory type in the Hall of Memories, idle ("afk") or re-clicking ("2-tick")."""
     h = data()["hall_of_memories"]
     position = h["move_ticks"] * 0.6
+    fill, edicts = _fill(memory, player)
     if ticks := (memory.get("splash_ticks") or {}).get(mode):  # faded memories: a slower splash, no positions
-        return _hall(memory, player, ticks * 0.6, f"one every {ticks} ticks")
-    splash = position / h["splashes_per_position"][mode]
-    return _hall(memory, player, splash, f"{h['splashes_per_position'][mode]} a position of {position:g} s")
+        pace = f"one every {ticks} ticks"
+    else:
+        pace = (f"{h['splashes_per_position'][mode]} a position of {position:g} s, {MOVE_SECONDS:g} s of it moving "
+                f"to the type's next node (ASSUMED)")
+    xp, seconds, how = _hall(memory["xp"], fill, hall_splash_seconds(memory, mode), pace, memory["memory"].lower())
+    outfit, what = outfit_bonus(player, "Divination")
+    return xp * 3600 / seconds * (1 + outfit), how + [x for x in (edicts, what) if x]
 
 
-def _hall(memory: dict, player: PlayerState, splash: float, pace: str) -> tuple[float, list[str]]:
+def _hall(xp: float, fill: float, splash: float, pace: str, label: str) -> tuple[float, float, list[str]]:
+    """(xp, seconds) of one splash with its share of the jar hand-ins, and the lines saying so."""
     h = data()["hall_of_memories"]
     hand_in = h["hand_in_ticks"] * 0.6 + JAR_TRIP_SECONDS / h["jars"]
-    seconds = splash + memory["fill"] * hand_in
-    xp = memory["xp"] + memory["fill"] * h["jar_xp"]
-    outfit, what = outfit_bonus(player, "Divination")
-    how = [f"{3600 / seconds:,.0f} splashes an hour ({pace}), "
-           f"{memory['xp']:g} xp and {memory['fill']:.1%} of a {h['jar_xp']:,} xp jar each; jars handed in "
-           f"{h['hand_in_ticks']} ticks each, {JAR_TRIP_SECONDS:g} s a backpack of {h['jars']} walking (ASSUMED)",
+    how = [f"{3600 / (splash + fill * hand_in):,.0f} splashes an hour ({pace}), {label}: {xp:g} xp and {fill:.2%} of a "
+           f"{h['jar_xp']:,} xp jar each; jars handed in {h['hand_in_ticks']} ticks each, {JAR_TRIP_SECONDS:g} s a "
+           f"backpack of {h['jars']} walking (ASSUMED)",
            "failed splashes (half xp, nothing in the jar; the chance is on no page) are NOT counted: an upper bound"]
-    return xp * 3600 / seconds * (1 + outfit), how + ([what] if what else [])
+    return xp + fill * h["jar_xp"], splash + fill * hand_in, how
+
+
+def backup_bot_rate(player: PlayerState, mode: str) -> tuple[float, list[str]]:
+    """(xp an hour, assumptions) filling backup memory-storage bots: 50 of each of the five types, whichever is near,
+    with a bot's 10,000 xp (outfit-boosted, the bot page says) every 250 splashes."""
+    h = data()["hall_of_memories"]
+    ms = h["memories"]
+    xp = sum(m["xp"] for m in ms) / len(ms)
+    fill = sum(m["fill"] for m in ms) / len(ms)
+    splash = sum(hall_splash_seconds(m, mode, MIXED_MOVE_SECONDS) for m in ms) / len(ms)
+    per, seconds, how = _hall(xp, fill, splash, f"{h['splashes_per_position'][mode]} a position, "
+                              f"{MIXED_MOVE_SECONDS:g} s moving (ASSUMED: any type will do)", "the five types evenly")
+    n = BOT_MEMORIES * len(ms)
+    per += BOT_XP / n
+    seconds += BOT_SECONDS / n
+    outfit, what = outfit_bonus(player, "Divination")
+    how.append(f"a backup bot every {n} splashes: {BOT_XP:,} xp, {BOT_SECONDS:g} s to the Archivist (ASSUMED)")
+    return per * 3600 / seconds * (1 + outfit), how + ([what] if what else [])
 
 
 def colossi_rate(player: PlayerState, level: int, mode: str) -> tuple[float, dict, dict, list[str]]:
@@ -240,6 +314,17 @@ def method_rows(player: PlayerState) -> list[dict]:
                                                   f"({'AFK' if mode == 'afk' else '2-tick'}) (simulated)",
                                     max(band, m["level"]), top, rate, assumptions=how, activity="Hall of Memories",
                                     requirements=h["requirements"]))
+        last = h["memories"][-1]
+        if last["level"] <= top:
+            bots, known = recovered_bots(player)
+            for mode in ("afk", "2-tick"):
+                rate, how = backup_bot_rate(player, mode)
+                if bots != NAMED_BOTS:
+                    how = how + ["after the five named bots (Cres, the last, needs 95: a resource of its own)"]
+                rows.append(row("Divination", f"Hall of Memories: backup memory-storage bots "
+                                              f"({'AFK' if mode == 'afk' else '2-tick'}) (simulated)",
+                                max(band, last["level"]), top, rate, assumptions=how, activity="Hall of Memories",
+                                requirements=h["requirements"]))
         if h["faded"]["level"] <= top:
             for mode, label in (("afk", "AFK"), ("3-tick", "3-tick")):
                 rate, how = hall_rate(h["faded"], player, mode)

@@ -28,8 +28,8 @@ ASSUMED (on no page; flagged where used):
 - HAND_IN_SECONDS at the memorial after the strand teleport.
 Not modelled: the Guthixian butterfly each engram's first pick-up spawns (xp in the lowest skill), the buffs
 (listed, not valued), Orla's 1,000-strand rewards at 99 / 120 / 200m (the first completion's 1,000 is counted
-towards the first prestige), the Hall of Memories' Seren bot (+60 strands an hour), memory strands turned in for
-lamp xp (far worse than prestiging, per the wiki).
+towards the first prestige), memory strands turned in for lamp xp (far worse than prestiging, per the wiki). The
+Hall of Memories' Seren bot (+60 strands an hour) counts once recovered, not ahead of it.
 """
 
 from __future__ import annotations
@@ -74,6 +74,7 @@ HAND_IN_SECONDS = 10.0  # ASSUMED: from the strand teleport's landing to Orla an
 FETCH_FALLBACK_SECONDS = 120.0  # ASSUMED: an engram the travel table cannot reach (Naragun)
 FUTURE_PRESTIGES = 10  # later rounds offered to a level plan
 RESOURCE = "Memorial to Guthix: {}"
+SEREN_STRANDS_PER_HOUR = 60  # the Seren memory-storage bot: 5 more a batch, a batch a minute at 20%
 
 
 def engram_xp(level: int) -> float:
@@ -184,6 +185,8 @@ def _cost(player: PlayerState, engrams: list[tuple], prestige: int, strands_held
     """(the cost of these engrams in this round, strands left over)."""
     scale = COST_SCALE[min(prestige, len(COST_SCALE) - 1)]
     per_hour = STRANDS_PER_HOUR[min(prestige, len(STRANDS_PER_HOUR) - 1)]
+    if (divination.recovered_bots(player)[0] or 0) >= 2:
+        per_hour += SEREN_STRANDS_PER_HOUR
     need = sum(e[4] for e in engrams) * scale
     used = min(strands_held, need)
     strand_hours = (need - used) / per_hour

@@ -236,3 +236,34 @@ def test_engrams_are_travel_places():
     assert v is not None and v.place.name == "Druid engram" and 0 < v.seconds < 120
     assert travel.visit("engram", p, "Naragi engram") is None
     assert travel.teleport_seconds("Memory strand") is not None
+
+
+def test_hall_of_memories_bots_and_their_effects():
+    """The five named memory-storage bots are one-off xp resources at their memory's level; backup bots after them
+    are a row from 95 (any near node will do, so less moving than one type); Sword of Edicts doubles faded fill and
+    Seren adds strands to the engrams' price, both read from Data Recovery's tests."""
+    from rune_advisor import hall_of_memories as h
+    from rune_advisor import memorial_to_guthix as m
+
+    p = _player(Divination=95)
+    p.members = True
+    bots = h.resources(p)
+    assert [r.min_level for r in bots] == [70, 80, 85, 90, 95]
+    assert bots[-1].xp_per_unit(95) == 50_000 and 0 < bots[0].train_hours <= bots[0].hours_per_unit < 0.25
+    hall = divination.data()["hall_of_memories"]
+    top = divination.hall_rate(hall["memories"][-1], p, "afk")[0]
+    backup, how = divination.backup_bot_rate(p, "afk")
+    assert backup > top and "10,000 xp" in " ".join(how)
+    rows = [r for r in divination.method_rows(p) if "backup memory-storage bots" in r["method"]]
+    assert rows and all(r["level_min"] >= 95 for r in rows)
+    faded = divination.hall_rate(hall["faded"], p, "afk")[0]
+    plain = m._cost(p, m.ENGRAMS[-1:], 0, 0)[0].strand_hours
+    # Seren and Sword of Edicts recovered: Data Recovery's tests read the progress at 2..6
+    p.achievements = {divination.RECOVERY_ACHIEVEMENT: Achievement(divination.RECOVERY_ACHIEVEMENT, 0, False, requirements=[
+        {"description": "Memory-storage bot (Aagi)", "currentValue": 5}])}
+    assert divination.recovered_bots(p)[0] == 4
+    assert [r.name for r in h.resources(p)] == [h.RESOURCE.format("Cres")]
+    assert divination.hall_rate(hall["faded"], p, "afk")[0] > faded * 1.5
+    assert m._cost(p, m.ENGRAMS[-1:], 0, 0)[0].strand_hours < plain
+    p.vars = {divination.RECOVERY_VAR: 6}
+    assert not h.resources(p)

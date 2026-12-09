@@ -132,9 +132,10 @@ def load_pool(player: PlayerState, extra: list[dict[str, Any]] | None = None) ->
                              lamp="small", units=player.penguin_points, hours_per_unit=PENGUIN_POINT_HOURS,
                              verified=True))
     pool += iaia_resources(player)
-    from . import memorial_to_guthix  # its engrams: Divination xp priced by strands, energy and the fetch
+    from . import hall_of_memories, memorial_to_guthix  # engrams and memory-storage bots: Divination xp
 
     pool += memorial_to_guthix.resources(player)
+    pool += hall_of_memories.resources(player)
     if player.rested_xp:
         pool.append(Resource(name="rested xp", source="Aster (Fort Forinthry Town Hall)", star="small",
                              scale=0.01, units=player.rested_xp, all_at_once=True, cadence="regen",
