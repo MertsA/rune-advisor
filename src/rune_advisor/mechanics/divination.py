@@ -37,7 +37,7 @@ from functools import cache
 
 from .. import datapkg
 from ..models import PlayerState
-from . import bands, row
+from . import bands, profile, row
 from .profile import outfit_bonus
 
 HARVEST_TICKS = 3
@@ -60,14 +60,44 @@ def _step(table: list, level: int) -> float:
     return max((v for at, v in table if at <= level), default=table[0][1])
 
 
+TIERS = ("Pale", "Flickering", "Bright", "Glowing", "Sparkling", "Gleaming", "Vibrant", "Lustrous", "Brilliant",
+         "Radiant", "Luminous", "Incandescent")
+ELDER_BOON_VAR = "EDIV_BOON85"
+
+
+def boon_var(tier: str) -> str | None:
+    if tier == "Elder":
+        return ELDER_BOON_VAR
+    return f"DIV_BOON{TIERS.index(tier) + 1}" if tier in TIERS[1:] else None
+
+
+def boon_boost(player: PlayerState, tier: str, level: int) -> tuple[float, str | None]:
+    """(conversion xp share, line) from the tier's boon. A boon is a one-off 100-2,250 energy of the tier or the one
+    below, at the tier's own level: next to nothing against the +10% it pays on every later conversion, so a row from
+    the tier's level counts it, made first when the export says it isn't (or doesn't say)."""
+    b = data().get("boons") or {}
+    need = (b.get("tiers") or {}).get(tier)
+    var = boon_var(tier)
+    if not need or not var or level < need[0]:
+        return 0.0, None
+    v = getattr(player, "vars", None) or {}
+    boost = b.get("boost", 0.10)
+    if v.get(var):
+        return boost, f"the boon of {tier.lower()} energy (made): +{boost:.0%} conversion xp"
+    state = "not made" if var in v else "not in the export"
+    return boost, (f"the boon of {tier.lower()} energy ({state}): made first from {need[1]:,} energy of the tier or the "
+                   f"one below, +{boost:.0%} conversion xp after")
+
+
 def wisp_rate(wisp: dict, player: PlayerState, level: int) -> tuple[float, list[str]]:
     """(xp an hour, assumptions) at a wisp colony, spending the energy harvested there on enhanced conversions."""
     d = data()
     crit = 0.0 if wisp["tier"] == "Pale" else _step(d["enriched_chance"], level)
     energy = _step(d["energy_per_harvest"], level)
     enhanced = min(1.0, energy / (5 * (1 - crit) + 10 * crit))
-    per_memory = (1 + crit) * (wisp["harvest_xp"] / MEMORY_CHANCE + enhanced * wisp["enhanced_xp"]
-                               + (1 - enhanced) * wisp["convert_xp"])
+    boon, boon_line = boon_boost(player, wisp["tier"], level)
+    per_memory = (1 + crit) * (wisp["harvest_xp"] / MEMORY_CHANCE + (1 + boon) * (
+        enhanced * wisp["enhanced_xp"] + (1 - enhanced) * wisp["convert_xp"]))
     one_go = bool((getattr(player, "vars", None) or {}).get(DIVINE_CONVERSION))
     convert = HARVEST_TICKS * 0.6 if one_go else MEMORIES * CONVERT_TICKS * 0.6
     seconds = MEMORIES * HARVEST_TICKS * 0.6 / MEMORY_CHANCE + convert + WALK_SECONDS
@@ -78,7 +108,7 @@ def wisp_rate(wisp: dict, player: PlayerState, level: int) -> tuple[float, list[
                                          f"{CONVERT_TICKS} ticks a memory converted (ASSUMED)")
            + f", {WALK_SECONDS:g} s walking a backpack (ASSUMED)",
            f"{per_memory:.1f} xp a memory: {crit:.0%} enriched, {enhanced:.0%} enhanced with the {energy:g} energy "
-           f"harvested alongside"] + ([what] if what else [])
+           f"harvested alongside"] + [x for x in (boon_line, what) if x]
     return per_hour * per_memory * (1 + outfit), how
 
 
@@ -158,7 +188,8 @@ def energy_rate(wisp: dict, player: PlayerState, level: int) -> tuple[float, flo
     seconds = MEMORIES * HARVEST_TICKS * 0.6 / MEMORY_CHANCE + convert + WALK_SECONDS
     memories = MEMORIES * 3600 / seconds
     outfit, _ = outfit_bonus(player, "Divination")
-    xp = memories * (1 + crit) * (wisp["harvest_xp"] / MEMORY_CHANCE + wisp["convert_xp"]) * (1 + outfit)
+    boon, _ = boon_boost(player, wisp["tier"], level)
+    xp = memories * (1 + crit) * (wisp["harvest_xp"] / MEMORY_CHANCE + (1 + boon) * wisp["convert_xp"]) * (1 + outfit)
     return memories / MEMORY_CHANCE * energy, xp
 
 
@@ -259,6 +290,54 @@ def backup_bot_rate(player: PlayerState, mode: str) -> tuple[float, list[str]]:
     return per * 3600 / seconds * (1 + outfit), how + ([what] if what else [])
 
 
+DG_WISPS_PER_FLOOR = 6  # ASSUMED: wisp rooms reached on a solo large floor ([players.X.boosts] dg_wisps_per_floor)
+DG_RIFT_WALK_SECONDS = 20.0  # ASSUMED: back to the start room's rift, once a floor (memories stack)
+TIME_WORN = "Time-worn Memories"
+ETHEREAL = "Ethereal Connection"
+
+
+def daemonheim_rate(player: PlayerState, level: int, mode: str) -> tuple[float, dict, list[str]] | None:
+    """(Divination xp an hour, side xp an hour, assumptions) on solo large Dungeoneering floors, harvesting each wisp
+    met to the spring's end and converting at the start room with Time-worn Memories; None below the lowest tier."""
+    from .. import memorial_to_guthix
+    from . import dungeoneering
+
+    dg = data().get("daemonheim")
+    if not dg:
+        return None
+    w = max((w for w in dg["wisps"] if w["level"] <= level), key=lambda w: w["level"], default=None)
+    if w is None:
+        return None
+    b = memorial_to_guthix.buffs(player)
+    ethereal = b.usable(ETHEREAL) and b.slots >= 2
+    spring = dg["spring_seconds"] + (dg["ethereal_seconds"] if ethereal else 0)
+    tick = 2 if mode == "2-tick" else HARVEST_TICKS
+    harvests = spring / (tick * 0.6)
+    energy = harvests * _step(dg["energy_per_harvest"], level)
+    memories = harvests * MEMORY_CHANCE
+    enhanced = min(memories, energy / 5)
+    mult = dg["time_worn"]
+    xp = harvests * w["harvest_xp"] + mult * (enhanced * w["enhanced_xp"] + (memories - enhanced) * w["convert_xp"])
+    seconds = spring + memories * dg["convert_ticks"] * 0.6
+    own = profile.boosts(player).get("dg_wisps_per_floor")
+    wisps = float(own) if own else DG_WISPS_PER_FLOOR
+    minutes, mine = dungeoneering.floor_minutes(player)
+    dg_level = player.level("Dungeoneering")
+    floor_seconds = minutes * 60 + wisps * seconds + DG_RIFT_WALK_SECONDS
+    outfit, what = outfit_bonus(player, "Divination")
+    per_hour = 3600 / floor_seconds
+    how = [f"{wisps:g} {w['tier'].lower()} wisps a solo large floor ({'yours' if own else 'ASSUMED'}), each harvested "
+           f"for its spring's {spring:g} s" + (" (Ethereal Connection +30 s)" if ethereal else "")
+           + f", a siphon every {tick} ticks, a memory with each (ASSUMED), converted at the start room, "
+           f"{dg['convert_ticks']} ticks a memory, with energy while it lasts",
+           f"{TIME_WORN}: conversion xp x{mult:g}; " + b.line(TIME_WORN),
+           f"the floor itself {minutes:g} min ({'yours' if mine else 'ASSUMED'}), its Dungeoneering xp as side xp",
+           "not counted: the scroll of gathering (x1.25), the ring of kinship's gatherer doubling, other players at "
+           "the springs"] + ([b.line(ETHEREAL)] if b.usable(ETHEREAL) and not ethereal else []) + ([what] if what else [])
+    side = {"Dungeoneering": dungeoneering.floor_xp(dg_level) * per_hour} if dg_level else {}
+    return wisps * xp * per_hour * (1 + outfit), side, how
+
+
 def colossi_rate(player: PlayerState, level: int, mode: str) -> tuple[float, dict, dict, list[str]]:
     """(Divination xp an hour, side xp an hour, items an hour, assumptions) for the seven-mural cycle."""
     c = data()["colossi"]
@@ -344,6 +423,13 @@ def method_rows(player: PlayerState) -> list[dict]:
                         assumptions=[f"{e['xp_per_level']:g} x level xp every {e['ticks']} ticks, {e['shards']} shards of "
                                      f"{e['progress']} a cycle of {e['cycle_seconds']} s; {e['note']}"],
                         activity=e["name"], requirements=e["requirements"]))
+        for mode in ("afk", "2-tick"):
+            if (dg := daemonheim_rate(player, band, mode)) is not None:
+                rate, side, how = dg
+                rows.append(row("Divination", f"Daemonheim wisps with {TIME_WORN} "
+                                              f"({'AFK' if mode == 'afk' else '2-tick'}) (simulated)",
+                                band, top, rate, side_xp=side, assumptions=how, activity="Daemonheim wisps",
+                                requirements=f"Dungeoneering floors; the Elder Sword echo ({TIME_WORN})"))
         c = d["colossi"]
         if c["level"] <= top:
             level = max(band, c["level"])

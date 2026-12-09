@@ -267,3 +267,30 @@ def test_hall_of_memories_bots_and_their_effects():
     assert m._cost(p, m.ENGRAMS[-1:], 0, 0)[0].strand_hours < plain
     p.vars = {divination.RECOVERY_VAR: 6}
     assert not h.resources(p)
+
+
+def test_boons_and_daemonheim_wisps_with_time_worn_memories():
+    """Boons add 10% to a tier's conversion xp from its level (cheap enough to count as made first); Daemonheim
+    wisps are a row whose conversions Time-worn Memories quadruples, with the floor's Dungeoneering xp beside;
+    Ethereal Connection lengthens the springs once a second buff slot is free."""
+    from rune_advisor import memorial_to_guthix as m
+
+    d = divination.data()
+    radiant = next(w for w in d["wisps"] if w["tier"] == "Radiant")
+    p = _player(Divination=85, Dungeoneering=99)
+    with_boon, how = divination.wisp_rate(radiant, p, 85)
+    assert any("boon of radiant energy (not in the export)" in h for h in how)
+    assert divination.wisp_rate(radiant, p, 84)[0] < with_boon  # below the boon's level: none
+    p.vars = {"DIV_BOON10": 1}
+    assert any("(made)" in h for h in divination.wisp_rate(radiant, p, 85)[1])
+    assert divination.boon_var("Incandescent") == "DIV_BOON12" and divination.boon_var("Pale") is None
+    rate, side, how = divination.daemonheim_rate(p, 85, "2-tick")
+    assert side["Dungeoneering"] > 0 and "needs the Elder Sword engram" in " ".join(how)
+    assert m.buffs(p).slots == 0
+    p.vars = {m.PRESTIGE_VAR: 3, m.ACTIVE_VAR.format(2): 1}
+    b = m.buffs(p)
+    assert b.slots == 4 and b.active == {"Time-worn Memories"}
+    longer, _, how = divination.daemonheim_rate(p, 85, "2-tick")
+    assert longer > rate and "Ethereal Connection +30 s" in how[0] and "selected at the fountain" in how[1]
+    rows = [r for r in divination.method_rows(p) if r["method"].startswith("Daemonheim wisps")]
+    assert rows and all(r["side_xp"]["Dungeoneering"] > 0 for r in rows)

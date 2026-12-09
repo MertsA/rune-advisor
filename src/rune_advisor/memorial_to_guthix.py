@@ -47,6 +47,7 @@ PRESTIGE_ACHIEVEMENT = "Memorialised More Than Once"
 STRANDS_VAR = "CURRENCY_HOG_MOTE"
 PRESTIGE_VAR = "HOG_OVERALL_PRESTIGE"
 ECHO_VAR = "HOG_ECHO_{}_PROGRESS"
+ACTIVE_VAR = "HOG_REWARD_{}_ACTIVE"  # the buff selected at the fountain of energy, by echo number
 
 # (engram, echo number, energy tier, energy, strands, buff): the wiki's charging table, first round.
 ENGRAMS = [
@@ -72,7 +73,8 @@ PRESTIGE_XP_99 = 40512
 XP_FLOOR = 468000 / 16  # ASSUMED (module doc)
 HAND_IN_SECONDS = 10.0  # ASSUMED: from the strand teleport's landing to Orla and the plinths
 FETCH_FALLBACK_SECONDS = 120.0  # ASSUMED: an engram the travel table cannot reach (Naragun)
-FUTURE_PRESTIGES = 10  # later rounds offered to a level plan
+FUTURE_PRESTIGES = 10
+SLOTS = (1, 2, 3, 4)  # buffs active at once by prestiges done; the Aagi memory-storage bot adds one, to five  # later rounds offered to a level plan
 RESOURCE = "Memorial to Guthix: {}"
 SEREN_STRANDS_PER_HOUR = 60  # the Seren memory-storage bot: 5 more a batch, a batch a minute at 20%
 
@@ -238,3 +240,37 @@ def resources(player: PlayerState) -> list[Resource]:
             units=units, hours_per_unit=cost.hours, train_hours=cost.strand_hours, skills={"Divination"},
             cadence="once", min_level=level))
     return out
+
+
+@dataclass
+class Buffs:
+    unlocked: set[str]          # buffs whose echo has been handed in at least once
+    slots: int                  # how many may be active at once
+    active: set[str] | None     # selected now (exported), None when unknown
+
+    def usable(self, buff: str) -> bool:
+        return buff in self.unlocked
+
+    def line(self, buff: str) -> str:
+        if buff not in self.unlocked:
+            engram = next(e[0] for e in ENGRAMS if e[5] == buff)
+            return f"{buff} needs the {engram} handed in first (a Memorial to Guthix resource)"
+        if self.active is None:
+            return f"{buff} taken as selected at the fountain of energy (the selection isn't in the export)"
+        if buff in self.active:
+            return f"{buff} selected at the fountain of energy"
+        return (f"{buff} not selected now: a slot of {self.slots} at the fountain (locked until the weekly reset, "
+                f"or 1,000 strands)")
+
+
+def buffs(player: PlayerState) -> Buffs:
+    """The Memorial's buffs: unlocked once an echo is in (any prestige), slots by prestige, the current selection."""
+    s = state(player)
+    unlocked = {e[5] for e in ENGRAMS} if s.prestige else {e[5] for e in ENGRAMS if e[0] in s.handed_in}
+    slots = SLOTS[min(s.prestige, len(SLOTS) - 1)] if unlocked else 0
+    if unlocked and (divination.recovered_bots(player)[0] or 0) >= 1:
+        slots = min(5, slots + 1)
+    v = _vars(player)
+    active = ({e[5] for e in ENGRAMS if v.get(ACTIVE_VAR.format(e[1]))}
+              if any(ACTIVE_VAR.format(e[1]) in v for e in ENGRAMS) else None)
+    return Buffs(unlocked, slots, active)
