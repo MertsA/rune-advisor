@@ -5335,34 +5335,67 @@ def test_a_goal_that_waits_on_the_calendar_is_tagged_and_goes_first_in_a_session
 
 
 def test_het_statue_pieces_left_and_plan():
-    """Rebuilding the Statue of Het: 200 pieces less the steps placed and the pieces held, at an oasis activity with
-    an ASSUMED drop chance; a whole statue (the achievement's own bit) costs nothing."""
-    from rune_advisor import het_statue
+    """Rebuilding the Statue of Het: 200 pieces less the steps placed and the pieces held, at the oasis loop costing
+    least (a piece roll per obstacle, crocodile trip or bush, ASSUMED); a whole statue costs nothing."""
+    from rune_advisor import hets_oasis
     from rune_advisor.models import Achievement, PlayerState, Skill
     from rune_advisor.recommend.plans import achievement_plan
     from rune_advisor.xp import xp_at
 
     p = PlayerState(name="PlayerOne", members=True, ironman=True)
     p.skills = {s: Skill(s, 80, xp_at(s, 80)) for s in ("Agility", "Hunter", "Farming")}
-    p.achievements = {het_statue.ACHIEVEMENT: Achievement(het_statue.ACHIEVEMENT, 25, False)}
-    p.inventories = {"BANK": {het_statue.ITEM: 15}}
-    assert het_statue.progress(p).steps is None and het_statue.progress(p).left == 185
-    p.vars = {het_statue.STEP_VAR: 2}
-    assert het_statue.progress(p).left == 85
+    p.achievements = {hets_oasis.ACHIEVEMENT: Achievement(hets_oasis.ACHIEVEMENT, 25, False)}
+    p.inventories = {"BANK": {hets_oasis.ITEM: 15}}
+    assert hets_oasis.progress(p).steps is None and hets_oasis.progress(p).left == 185
+    p.vars = {hets_oasis.STEP_VAR: 2}
+    assert hets_oasis.progress(p).left == 85
     ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
-    src = het_statue.agility_source(p)
-    assert src.skill == "Agility" and src.level == 80
-    assert src.pieces_per_hour == pytest.approx(src.actions_per_hour / 64 * 1.5)
-    plan = achievement_plan(ctx, het_statue.ACHIEVEMENT)
-    assert plan.hours == pytest.approx(85 / src.pieces_per_hour)
+    course = hets_oasis.agility_loop(p)
+    assert course.levels == {"Agility": 65}
+    assert course.pieces_per_hour == pytest.approx(course.rolls / 64 * 1.5)
+    loops = {x.name.split()[1]: x for x in hets_oasis.whirligig_loops(p)}
+    plain, speedy = loops["plain"], loops["speedy"]
+    # Plain whirligigs: a trip every 7 s, three stacked at a quarter of the xp, no flowers.
+    assert plain.rolls == pytest.approx(3600 / 7) and plain.catches == pytest.approx(4 * 3600 / 7)
+    assert plain.xp == {"Hunter": pytest.approx(20 * 1.75 * 3600 / 7)}
+    # Speedy: each trip's hollyhock takes a share of a 200 s bush giving 12; the bush rolls too.
+    trip = 7 + 200.4 / 12
+    assert speedy.levels == {"Hunter": 90, "Farming": 90}
+    assert speedy.rolls == pytest.approx((1 + 1 / 12) * 3600 / trip)
+    assert speedy.xp["Farming"] == pytest.approx(2883 / 12 * 3600 / trip)
+    # The upgrades: five stacks, a quarter of the flowers saved.
+    p.vars[hets_oasis.UPGRADES["Increased scarab stacks"][1]] = 1
+    p.vars[hets_oasis.UPGRADES["Flower saving chance"][1]] = 1
+    up = {x.name.split()[1]: x for x in hets_oasis.whirligig_loops(p)}
+    assert up["plain"].catches == pytest.approx(6 * 3600 / 7)
+    assert up["speedy"].rolls == pytest.approx((1 + 0.75 / 12) * 3600 / (7 + 0.75 * 200.4 / 12))
+    plan = achievement_plan(ctx, hets_oasis.ACHIEVEMENT)
     assert plan.uncertain and plan.guessed_hours == pytest.approx(plan.hours)
     assert any("ASSUMED" in u for u in plan.unknowns)
-    assert 0 < plan.reward_hours < plan.hours  # the Agility xp counts, up to 99
-    # Below the course's level the plan pays for the level too.
-    low = PlayerState(name="PlayerTwo", members=True, ironman=True)
-    low.skills = {s: Skill(s, 50, xp_at(s, 50)) for s in ("Agility", "Hunter", "Farming")}
-    low.achievements = dict(p.achievements)
-    low_plan = achievement_plan(Context(player=low, cost=ctx.cost), het_statue.ACHIEVEMENT)
-    assert any("65 Agility" in n for n in low_plan.needs) and low_plan.hours > plan.hours
-    p.vars[het_statue.DONE_VAR] = 1
-    assert achievement_plan(ctx, het_statue.ACHIEVEMENT).hours == 0
+    p.vars[hets_oasis.DONE_VAR] = 1
+    assert achievement_plan(ctx, hets_oasis.ACHIEVEMENT).hours == 0
+
+
+def test_dundee_upgrades_are_whirligigs_caught():
+    """The Crocodile Hunter wants 3,000 whirligigs caught and its six upgrades bought; without the exported count
+    the dearest upgrade bought stands in for it."""
+    from rune_advisor import hets_oasis
+    from rune_advisor.models import Achievement, PlayerState, Skill
+    from rune_advisor.recommend.plans import achievement_plan
+    from rune_advisor.xp import xp_at
+
+    p = PlayerState(name="PlayerOne", members=True, ironman=True)
+    p.skills = {s: Skill(s, 80, xp_at(s, 80)) for s in ("Agility", "Hunter", "Farming")}
+    name = "The Crocodile Hunter"
+    p.achievements = {name: Achievement(name, 15, False)}
+    p.vars = {hets_oasis.UPGRADES["Flower saving chance"][1]: 1}
+    assert hets_oasis.caught(p) == (1000, False)
+    ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
+    plan = achievement_plan(ctx, name)
+    assert plan.hours == pytest.approx(2000 / (4 * 3600 / 7))  # plain whirligigs, the most catches an hour
+    assert any("2,000 more whirligigs" in n for n in plan.needs) and any("aren't exported" in u for u in plan.unknowns)
+    assert not any("Flower saving" in s for s in plan.steps) and any("Increased scarab stacks" in s for s in plan.steps)
+    assert not any("cosmetic" in s for s in plan.steps)
+    p.vars[hets_oasis.CAUGHT_VAR] = 3200
+    left = achievement_plan(ctx, name)
+    assert left.hours == 0 and any("Increased catch rate" in s for s in left.steps)
