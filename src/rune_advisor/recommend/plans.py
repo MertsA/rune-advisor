@@ -18,7 +18,7 @@ from ..sources.plugin_db import SKILLTYPE_TO_NAME
 from ..cost import WIKI_SKILL_NAMES
 from ..xp import SKILL_ALIASES, lamp_xp, level_cap, xp_at
 from .base import Context
-from .. import blessings, invention, requirements, respect
+from .. import blessings, het_statue, invention, requirements, respect
 from ..reputation import BEST_REP_PER_HOUR, FACTION_ACHIEVEMENTS
 from . import gathering
 
@@ -670,6 +670,78 @@ def blessings_plan(ctx: Context) -> Plan:
     return Plan(hours=hours, uncertain=bool(unknowns), skills={"Summoning"}, needs=[need], unknowns=unknowns, steps=steps)
 
 
+def het_statue_plan(ctx: Context) -> Plan:
+    """Rebuilding the Statue of Het ("God of the Grind"): the pieces of Het still to earn, at the oasis activity
+    that costs least once its level and the xp it earns are counted (het_statue.py)."""
+    p = ctx.player
+    prog = het_statue.progress(p)
+    if prog.whole:
+        return Plan()
+    left = prog.left
+    unknowns = []
+    if prog.steps is None:
+        unknowns.append(f"the statue's repair step isn't exported (an exporter before manifest 76adc3ef): counted as none of "
+                        f"the {het_statue.STEPS} done, so up to {het_statue.TOTAL - het_statue.PER_STEP:,} pieces "
+                        "too many")
+    have = (f"{het_statue.PER_STEP * (prog.steps or 0)} placed" if prog.steps is not None else "steps unknown") \
+        + f", {prog.held} held"
+    goals = goal_levels(ctx)
+
+    def useful(skill: str, xp: float) -> float:
+        """The xp's worth in training hours, only up to the last level an open unlock needs."""
+        goal = goals.get(skill)
+        if not goal or skill not in p.skills:
+            return 0.0
+        return xp_hours_saved(ctx, skill, min(xp, max(0, xp_at(skill, goal) - p.skills[skill].xp)))
+
+    best = None
+    for src in het_statue.sources(p, ctx.cost):
+        if src.pieces_per_hour <= 0:
+            continue
+        scope = Paid()
+        level = scope.level(ctx, src.skill, src.level)
+        for skill, lv in src.needs.items():
+            level.add(scope.level(ctx, skill, lv))
+        earn = left / src.pieces_per_hour
+        saved = useful(src.skill, src.xp_per_hour * earn)
+        net = level.hours + earn - saved
+        if best is None or net < best[0]:
+            best = (net, src, level, earn, saved)
+    if best is None:
+        hours = left * DEFAULT_SECONDS_PER_TALLY_UNIT / 3600
+        return Plan(hours=hours, guessed_hours=hours, uncertain=True, needs_membership=True,
+                    needs=[f"{left} more pieces of Het ({have})"],
+                    unknowns=unknowns + ["no oasis activity rated: per-piece guess"])
+    _, src, level, earn, saved = best
+    chance = het_statue.roll_chance()
+    plan = Plan(needs_membership=True)
+    plan.add(level)
+    plan.hours += earn
+    plan.guessed_hours += earn
+    plan.reward_hours += saved
+    plan.uncertain = True
+    plan.skills |= {src.skill}
+    plan.needs.append(f"{left} more pieces of Het ({have}): ~{earn:.1f}h {src.name} at {src.level} {src.skill}, "
+                      f"~{src.pieces_per_hour:.1f} an hour")
+    plan.unknowns += unknowns + [
+        f"pieces of Het: the wiki gives no chance, only 'Uncommon'; ASSUMED 1 in {1 / chance:.0f} a "
+        f"{'lap' if src.skill == 'Agility' else 'catch'}, {het_statue.PER_DROP:g} a drop",
+        "the flower bushes (Farming) drop pieces too, at a rate not modelled; luck of tier 2+ raises the chance"]
+    others = [s for s in het_statue.sources(p, ctx.cost) if s is not src]
+    steps = [f"earn {left} pieces of Het by {src.name} (~{src.pieces_per_hour:.1f} an hour, ~{earn:.1f}h, "
+             f"{src.xp_per_hour * earn:,.0f} {src.skill} xp on the way)",
+             "pieces from any oasis skilling count: the course, whirligigs and the flower bushes all drop them"]
+    if others:
+        alt = min(others, key=lambda s: left / s.pieces_per_hour if s.pieces_per_hour else float("inf"))
+        steps.append(f"or {alt.name} at {alt.level} {alt.skill}: ~{alt.pieces_per_hour:.1f} pieces an hour")
+    steps.append(f"repair the statue in {het_statue.STEPS} steps of {het_statue.PER_STEP} ("
+                 + ", ".join(het_statue.STEP_NAMES) + "): +10% xp skilling at the oasis (the Blessing of Het)")
+    plan.steps += steps + [f"complete {het_statue.ACHIEVEMENT}"]
+    a = p.achievements.get(het_statue.ACHIEVEMENT)
+    plan.runescore += a.runescore if a else 0
+    return plan
+
+
 @dataclass
 class Paid:
     """What an achievement's plan has already counted, so its parts don't count it again: a set of four boss feats
@@ -723,6 +795,8 @@ def achievement_plan(ctx: Context, name: str, _seen: set[str] | None = None, _pa
     seen = seen | {name}
     if name == blessings.ACHIEVEMENT:
         return blessings_plan(ctx)
+    if name == het_statue.ACHIEVEMENT:
+        return het_statue_plan(ctx)
 
     # Tests by group: the plans of the ones still open, and how many already pass. A group may need
     # only some of its tests (a.group_needs: "any 3 of these 10"), so the cheapest open ones fill the gap.

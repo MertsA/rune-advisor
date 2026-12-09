@@ -5332,3 +5332,37 @@ def test_a_goal_that_waits_on_the_calendar_is_tagged_and_goes_first_in_a_session
     assert "start-early" not in quick.tags and "start-early" not in played.tags and played.wait_days == 0
     picks = picker.pick({"quest_points": [quick], "milestones": [slow]}, 5.0)
     assert [p.entry.headline for p in picks] == ["99 Herblore", "Cook's Assistant"]
+
+
+def test_het_statue_pieces_left_and_plan():
+    """Rebuilding the Statue of Het: 200 pieces less the steps placed and the pieces held, at an oasis activity with
+    an ASSUMED drop chance; a whole statue (the achievement's own bit) costs nothing."""
+    from rune_advisor import het_statue
+    from rune_advisor.models import Achievement, PlayerState, Skill
+    from rune_advisor.recommend.plans import achievement_plan
+    from rune_advisor.xp import xp_at
+
+    p = PlayerState(name="PlayerOne", members=True, ironman=True)
+    p.skills = {s: Skill(s, 80, xp_at(s, 80)) for s in ("Agility", "Hunter", "Farming")}
+    p.achievements = {het_statue.ACHIEVEMENT: Achievement(het_statue.ACHIEVEMENT, 25, False)}
+    p.inventories = {"BANK": {het_statue.ITEM: 15}}
+    assert het_statue.progress(p).steps is None and het_statue.progress(p).left == 185
+    p.vars = {het_statue.STEP_VAR: 2}
+    assert het_statue.progress(p).left == 85
+    ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
+    src = het_statue.agility_source(p)
+    assert src.skill == "Agility" and src.level == 80
+    assert src.pieces_per_hour == pytest.approx(src.actions_per_hour / 64 * 1.5)
+    plan = achievement_plan(ctx, het_statue.ACHIEVEMENT)
+    assert plan.hours == pytest.approx(85 / src.pieces_per_hour)
+    assert plan.uncertain and plan.guessed_hours == pytest.approx(plan.hours)
+    assert any("ASSUMED" in u for u in plan.unknowns)
+    assert 0 < plan.reward_hours < plan.hours  # the Agility xp counts, up to 99
+    # Below the course's level the plan pays for the level too.
+    low = PlayerState(name="PlayerTwo", members=True, ironman=True)
+    low.skills = {s: Skill(s, 50, xp_at(s, 50)) for s in ("Agility", "Hunter", "Farming")}
+    low.achievements = dict(p.achievements)
+    low_plan = achievement_plan(Context(player=low, cost=ctx.cost), het_statue.ACHIEVEMENT)
+    assert any("65 Agility" in n for n in low_plan.needs) and low_plan.hours > plan.hours
+    p.vars[het_statue.DONE_VAR] = 1
+    assert achievement_plan(ctx, het_statue.ACHIEVEMENT).hours == 0
