@@ -112,6 +112,21 @@ M.FIELDS = {
     -- finished statue), and the whirligigs caught, the count Dundee's shop shows and unlocks its upgrades by
     { "DUEL_ARENA_REMOVAL_STATUE_HET_PROGRESS", 3, "bit" },
     { "DUEL_ARENA_REMOVAL_SCARABS_CAUGHT", 17, "bit" },
+    -- The Memorial to Guthix: each of the twelve echoes' progress this prestige and the prestiges done (Memories of
+    -- Guthix tests the echoes only to 1, Memorialised More Than Once the prestiges only to 3)
+    { "HOG_ECHO_1_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_2_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_3_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_4_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_5_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_6_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_7_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_8_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_9_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_10_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_11_PROGRESS", 2, "bit" },
+    { "HOG_ECHO_12_PROGRESS", 2, "bit" },
+    { "HOG_OVERALL_PRESTIGE", 8, "bit" },
     { "MAGIC_ADVANCE_TIME_CHARGES_REMAINING", 4, "bit" }, -- Advance Time casts left this week (3 a week)
     -- The Dream of Iaia's skilling stations: whether each is built, and the xp still stored in it
     { "QUEST_EGW_FINALE_REWARD_STATION_STATE_CONSTRUCTION", 1, "bit" },

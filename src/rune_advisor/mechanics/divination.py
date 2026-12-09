@@ -15,7 +15,12 @@ The Arc's energy springs pay per harvest with nothing to convert. The Gate of El
 every 2 ticks, eight shards of ten a cycle. Colossi Divination is a cycle of seven murals: a memory stone charged
 by 100 harvests at the remnants, ten deposits at a mural, the walk there and the way back.
 
-Not modelled: enriched springs and chronicle fragments, boons, the scrimshaws, Guthixian Caches, core memory and
+Guthixian Caches (from 35, https://runescape.wiki/w/Guthixian_Cache, read 2026-12-09): every 800 memories converted
+at a colony rift open one; a twin of each wisp row ("... with Guthixian Caches") plays each to its 100-point cap
+(xp from the training guide's two figures, linear between; pace ASSUMED) and names the caches left for the
+Diviner's outfit (a 50% chance a cache at one missing item, the add-on among them).
+
+Not modelled: enriched springs and chronicle fragments, boons, the scrimshaws, core memory and
 knowledge fragments, memory-storage bots, the elder divination outfit's effects.
 """
 
@@ -69,6 +74,92 @@ def wisp_rate(wisp: dict, player: PlayerState, level: int) -> tuple[float, list[
            f"{per_memory:.1f} xp a memory: {crit:.0%} enriched, {enhanced:.0%} enhanced with the {energy:g} energy "
            f"harvested alongside"] + ([what] if what else [])
     return per_hour * per_memory * (1 + outfit), how
+
+
+CACHE_MEMORIES = 800  # memories converted at colony rifts that open a Guthixian Cache (any rift but the pale one)
+CACHE_LEVEL = 35
+CACHE_POINTS = 100  # a cache's cap: the most xp, the most outfit chance
+CACHE_XP = ((35, 4700.0), (99, 36700.0))  # 100 points (the Divination training guide); linear between: ASSUMED
+CACHE_MEMORY_POINTS = ((1, 2), (45, 3), (85, 5))  # tiny, raw, large memories carried to the unstable rift
+CACHE_TRIP_SECONDS = 8.0  # ASSUMED: a memory from a wall deposit to the rift, distracting automatons with devices
+CACHE_ENTRY_SECONDS = 20.0  # ASSUMED: in and out of the cache
+OUTFIT = "Diviner's outfit"
+OUTFIT_ITEMS = 6  # the five pieces and the headwear add-on: a cache gives one the player lacks
+OUTFIT_CHANCE_PER_POINT = 0.005
+
+
+def cache_xp(level: int) -> float:
+    """Divination xp for a 100-point Guthixian Cache (not boostable): the guide's two figures, linear between."""
+    (a, xa), (b, xb) = CACHE_XP
+    return xa + (xb - xa) * (min(max(level, a), b) - a) / (b - a)
+
+
+def cache_seconds(level: int) -> float:
+    """A 100-point cache: a memory per trip at the best memory the level carries (ASSUMED pace)."""
+    points = _step(CACHE_MEMORY_POINTS, level)
+    return -(-CACHE_POINTS // points) * CACHE_TRIP_SECONDS + CACHE_ENTRY_SECONDS
+
+
+def outfit_caches(player: PlayerState) -> float:
+    """Caches expected until the Diviner's outfit's five pieces are owned (0 when they are): a 50% chance a
+    100-point cache, each time one of the items still missing, the add-on among them."""
+    pieces = next((o["pieces"] for o in data_outfits() if o["set"] == OUTFIT), [])
+    held = player.holdings
+    missing = [p for p in pieces if p not in held]
+    if not missing:
+        return 0.0
+    addon = "Diviner's headwear add-on" not in held and "Modified diviner's headwear" not in held
+    # the add-on comes before the last missing piece with chance (left) / (left + 1): one success more
+    successes = len(missing) + (len(missing) / (len(missing) + 1) if addon else 0.0)
+    return successes / (CACHE_POINTS * OUTFIT_CHANCE_PER_POINT)
+
+
+def data_outfits() -> list[dict]:
+    from . import data as mechanics_data
+
+    return mechanics_data().get("outfits", [])
+
+
+def wisp_memories(player: PlayerState) -> float:
+    """Memories an hour at a wisp colony (the timing wisp_rate uses)."""
+    one_go = bool((getattr(player, "vars", None) or {}).get(DIVINE_CONVERSION))
+    convert = HARVEST_TICKS * 0.6 if one_go else MEMORIES * CONVERT_TICKS * 0.6
+    return MEMORIES * 3600 / (MEMORIES * HARVEST_TICKS * 0.6 / MEMORY_CHANCE + convert + WALK_SECONDS)
+
+
+def with_caches(rate: float, player: PlayerState, level: int) -> tuple[float, list[str]]:
+    """A wisp rate with the Guthixian Caches its memories open, each played to 100 points."""
+    per_hour = wisp_memories(player) / CACHE_MEMORIES
+    xp, secs = cache_xp(level), cache_seconds(level)
+    out = (rate + per_hour * xp) / (1 + per_hour * secs / 3600)
+    how = [f"a Guthixian Cache every {CACHE_MEMORIES} memories (~{per_hour:.1f} an hour), each 100 points in "
+           f"~{secs / 60:.1f} min (ASSUMED pace: {CACHE_TRIP_SECONDS:g} s a memory carried) for {xp:,.0f} xp "
+           f"(the guide's 4,700 at 35 to 36,700 at 99, linear between: ASSUMED)"]
+    if n := outfit_caches(player):
+        how.append(f"each cache a 50% chance at a missing {OUTFIT} piece: ~{n:.0f} caches (~{n / per_hour:.0f}h "
+                   f"here) for the five (+6% Divination xp; the elite outfit inherits it)")
+    return out, how
+
+
+def energy_rate(wisp: dict, player: PlayerState, level: int) -> tuple[float, float]:
+    """(energy an hour, xp an hour) at a wisp colony keeping the energy: the same harvests and conversions as
+    wisp_rate, every memory converted plain (none of the energy spent on enhanced conversions)."""
+    d = data()
+    crit = 0.0 if wisp["tier"] == "Pale" else _step(d["enriched_chance"], level)
+    energy = _step(d["energy_per_harvest"], level)
+    one_go = bool((getattr(player, "vars", None) or {}).get(DIVINE_CONVERSION))
+    convert = HARVEST_TICKS * 0.6 if one_go else MEMORIES * CONVERT_TICKS * 0.6
+    seconds = MEMORIES * HARVEST_TICKS * 0.6 / MEMORY_CHANCE + convert + WALK_SECONDS
+    memories = MEMORIES * 3600 / seconds
+    outfit, _ = outfit_bonus(player, "Divination")
+    xp = memories * (1 + crit) * (wisp["harvest_xp"] / MEMORY_CHANCE + wisp["convert_xp"]) * (1 + outfit)
+    return memories / MEMORY_CHANCE * energy, xp
+
+
+def best_wisp(level: int) -> dict:
+    """The highest wisp tier open at `level` (Elder wisps left out: they need a quest)."""
+    return max((w for w in data()["wisps"] if w["level"] <= level and not w.get("requirements")),
+               key=lambda w: w["level"])
 
 
 def hall_rate(memory: dict, player: PlayerState, mode: str) -> tuple[float, list[str]]:
@@ -134,6 +225,12 @@ def method_rows(player: PlayerState) -> list[dict]:
                 rate, how = wisp_rate(w, player, level)
                 rows.append(row("Divination", f"{w['tier']} wisps (simulated)", level, top, rate, assumptions=how,
                                 activity=f"{w['tier']} wisps", requirements=w.get("requirements", "")))
+                if w["tier"] != "Pale" and top >= CACHE_LEVEL:
+                    at = max(level, CACHE_LEVEL)
+                    cached, extra = with_caches(wisp_rate(w, player, at)[0], player, at)
+                    rows.append(row("Divination", f"{w['tier']} wisps with Guthixian Caches (simulated)", at, top,
+                                    cached, assumptions=how + extra, activity=f"{w['tier']} wisps",
+                                    requirements=w.get("requirements", "")))
         h = d["hall_of_memories"]
         for m in h["memories"]:
             if m["level"] <= top:

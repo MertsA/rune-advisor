@@ -147,3 +147,92 @@ def test_the_colossi_cycle_and_divinations_rows():
     assert {m for _, m, _ in replaced} == {g["method"] for g in guide}
     assert limited_activity({"skill": "Divination", "method": "Ancestral energy from dead moai (Uncharted Isles)"})
     assert limited_activity({"skill": "Divination", "method": "Senntisten crystals (transmuting empowered crystals)"})
+
+
+def test_guthixian_caches_ride_on_wisps_and_name_the_outfit():
+    """Every 800 memories open a cache (from 35): a twin of each wisp row plays it to 100 points; the Diviner's
+    outfit is a 50% chance a cache at one missing item, the add-on among them."""
+    p = _player(Divination=50)
+    p.members = True
+    rows = {r["method"]: r for r in divination.method_rows(p)}
+    plain, cached = rows["Gleaming wisps (simulated)"], rows["Gleaming wisps with Guthixian Caches (simulated)"]
+    assert cached["xp_per_hour"] > plain["xp_per_hour"] * 1.2
+    assert any("Diviner's outfit" in a for a in cached["assumptions"])
+    assert "Pale wisps with Guthixian Caches (simulated)" not in rows
+    assert divination.cache_xp(35) == 4700 and divination.cache_xp(99) == 36700 and divination.cache_xp(120) == 36700
+    # none owned: five pieces, and the add-on before the last of them 5 times in 6, at 50% a cache
+    assert divination.outfit_caches(p) == pytest.approx((5 + 5 / 6) / 0.5)
+    p.inventories = {"BANK": {n: 1 for n in ("Diviner's headwear", "Diviner's robe", "Diviner's legwear", "Diviner's handwear",
+                                       "Diviner's footwear")}}
+    assert divination.outfit_caches(p) == 0
+
+
+def test_memorial_engrams_come_first_for_a_new_diviner():
+    """The first engram (500 pale energy, Orla's 80 strands) is a lump worth tens of levels at level 1 (the floor
+    is ASSUMED), so a new account's Divination plan starts with it and spends each later engram at its energy
+    tier's level; the plan to 50 is a fraction of the one without."""
+    from rune_advisor import memorial_to_guthix as m
+    from rune_advisor.recommend.base import Context
+    from rune_advisor.resources import ResourcePool, load_pool
+
+    assert m.engram_xp(1) == pytest.approx(29_250) and m.engram_xp(99) == pytest.approx(68_769.1)
+    assert m.prestige_xp(99) == pytest.approx(40_512)
+    p = _player(Divination=1, Agility=30, Magic=30)
+    p.members = True
+    s = m.state(p)
+    assert s.prestige == 0 and not s.handed_in and s.strands == m.TUTORIAL_STRANDS
+    pool = load_pool(p)
+    engrams = [r for r in pool.resources if r.name.startswith("Memorial to Guthix")]
+    assert len(engrams) == 14 and all(r.skills == {"Divination"} for r in engrams)  # twelve, then the prestiges
+    cost = CostModel.default(use_wiki=False)
+    ctx = Context(player=p, cost=cost)
+    ctx.resources = pool
+    plan = ctx.level_plan("Divination", 50)
+    assert plan.steps[0].startswith("use 1 x Memorial to Guthix: Naragi engram")
+    assert any(st.startswith("at Divination ") for st in plan.steps)  # later engrams where their tier opens
+    ctx.resources = ResourcePool([r for r in pool.resources if r not in engrams])
+    assert plan.hours < ctx.level_plan("Divination", 50).hours / 2
+    # an export with the round's echoes: those handed in are gone from the pool
+    p.vars = {m.ECHO_VAR.format(1): 1, m.ECHO_VAR.format(2): 3, m.PRESTIGE_VAR: 0, m.STRANDS_VAR: 500}
+    names = {r.name for r in m.resources(p)}
+    assert "Memorial to Guthix: Naragi engram" not in names and "Memorial to Guthix: Elder Sword engram" not in names
+    assert m.state(p).strands == 500
+    # the achievement's tests when nothing is exported
+    p.vars = {}
+    p.achievements = {m.ACHIEVEMENT: Achievement(m.ACHIEVEMENT, 20, False, requirements=[
+        {"description": "Naragi engram", "currentValue": 1, "totalValue": 1},
+        {"description": "Druid engram", "currentValue": 0, "totalValue": 1}])}
+    assert m.state(p).handed_in == {"Naragi engram"}
+    assert not m.resources(PlayerState(name="PlayerTwo", members=False))
+
+
+def test_a_resource_opening_at_a_higher_level_is_spent_there():
+    """plan_level trains up to a resource's level floor and spends it there (an elite task set's lamps at 85)."""
+    from rune_advisor.resources import Resource, ResourcePool, plan_level
+
+    cost = CostModel.default(use_wiki=False)
+    lamp = Resource(name="Elite lamp", xp_fixed=50_000, units=1, skills={"Mining"}, min_level=85, verified=True)
+    start = xp_at("Mining", 80)
+    plan = plan_level(cost, ResourcePool([lamp]), "Mining", start, 80, xp_at("Mining", 90))
+    assert plan.resources_used == {"Elite lamp": 1} and plan.steps[0].startswith("at Mining 85: use 1 x Elite lamp")
+    plain = plan_level(cost, ResourcePool([]), "Mining", start, 80, xp_at("Mining", 90))
+    assert plan.grind_hours < plain.grind_hours
+    # below the floor all the way: unused, and the plan is the plain one
+    short = plan_level(cost, ResourcePool([lamp]), "Mining", start, 80, xp_at("Mining", 84))
+    assert not short.resources_used and short.hours == pytest.approx(
+        plan_level(cost, ResourcePool([]), "Mining", start, 80, xp_at("Mining", 84)).hours)
+
+
+def test_engrams_are_travel_places():
+    """The engrams' MultiLoc parents are places in the travel table: a route from anywhere by the player's
+    teleports (Naragun is not reachable yet)."""
+    from rune_advisor import travel
+
+    if travel.table() is None:
+        pytest.skip("no travel table in this data package")
+    p = _player(Magic=50)
+    p.members = True
+    v = travel.visit("engram", p, "Druid engram")
+    assert v is not None and v.place.name == "Druid engram" and 0 < v.seconds < 120
+    assert travel.visit("engram", p, "Naragi engram") is None
+    assert travel.teleport_seconds("Memory strand") is not None

@@ -34,7 +34,7 @@ from . import datapkg
 from typing import Any, Callable
 
 from .models import PlayerState
-from .xp import SKILL_ALIASES, lamp_xp, level_at_xp, star_xp
+from .xp import SKILL_ALIASES, lamp_xp, level_at_xp, star_xp, xp_at
 
 
 @dataclass
@@ -70,6 +70,9 @@ class Resource:
     # The xp is trained xp (a Dream of Iaia station's actions): banked bonus xp pays out on top of it, 1:1 while it
     # lasts, as it does on a grind. Lamps and the like are not trained xp and get no bonus.
     trained: bool = False
+    # Hours of the skill's own training inside hours_per_unit (an engram's memory strands come with any Divination
+    # training): paid at the plan's rate where the unit is spent, so only the rest of the price competes with training.
+    train_hours: float = 0.0
 
     def xp_per_unit(self, level: int, skill: str | None = None) -> float:
         if self.xp_fn:
@@ -129,6 +132,9 @@ def load_pool(player: PlayerState, extra: list[dict[str, Any]] | None = None) ->
                              lamp="small", units=player.penguin_points, hours_per_unit=PENGUIN_POINT_HOURS,
                              verified=True))
     pool += iaia_resources(player)
+    from . import memorial_to_guthix  # its engrams: Divination xp priced by strands, energy and the fetch
+
+    pool += memorial_to_guthix.resources(player)
     if player.rested_xp:
         pool.append(Resource(name="rested xp", source="Aster (Fort Forinthry Town Hall)", star="small",
                              scale=0.01, units=player.rested_xp, all_at_once=True, cadence="regen",
@@ -318,47 +324,86 @@ def plan_level(cost, pool: ResourcePool | None, skill: str, current_xp: int, cur
     hours, steps, used_xp = 0.0, [], 0.0
     used: dict[str, int] = {}
     bonus_left = float(banked_bonus) if use_bonus else 0.0  # banked bonus xp a trained resource can draw on
-    grind_rate = cost.rate(skill, current_level)
-    options = []
-    for r in (pool.for_skill(skill) if pool else []):
-        xp = r.xp_per_unit(current_level, skill)
-        if r.bonus or xp <= 0 or current_level < r.min_level:
-            continue
-        per_hour = xp / r.hours_per_unit if r.hours_per_unit > 0 else math.inf
-        if per_hour > grind_rate:
-            options.append((per_hour, r))
-    for _, r in sorted(options, key=lambda o: o[0], reverse=True):
+    # Resources are spent where they open: those usable now first, then training up to the next level a resource
+    # needs (min_level: an elite task set's lamps at 85, an engram's energy tier), spending again there.
+    pending = [r for r in (pool.for_skill(skill) if pool else []) if not r.bonus]
+    segments: list[tuple[int, int]] = []  # the trained stretches (from xp, to xp) between spending points
+    xp_now = spent_at = current_xp
+    while True:
+        level = current_level if xp_now == current_xp else level_at_xp(skill, xp_now)
+        later = xp_now != current_xp
+        grind_rate = cost.rate(skill, level)
+        options = []
+        for r in pending:
+            if used.get(r.name, 0) >= r.units or level < r.min_level:
+                continue
+            xp = r.xp_per_unit(level, skill)
+            if xp <= 0:
+                continue
+            xp += r.train_hours * grind_rate
+            per_hour = xp / r.hours_per_unit if r.hours_per_unit > 0 else math.inf
+            if per_hour > grind_rate:
+                options.append((per_hour, r))
+        for _, r in sorted(options, key=lambda o: o[0], reverse=True):
+            if need <= 0:
+                break
+            # One unit at a time: level-scaled xp grows as each unit raises the level.
+            n, gained, paid = 0, 0.0, 0.0
+            while used.get(r.name, 0) + n < r.units and need > 0:
+                xp = r.xp_per_unit(level_at_xp(skill, xp_now), skill) + r.train_hours * grind_rate
+                extra = min(xp, bonus_left) if r.trained else 0.0  # bonus xp on top of trained xp
+                bonus_left -= extra
+                paid += extra
+                xp += extra
+                n, gained, used_xp, need, xp_now = n + 1, gained + xp, used_xp + xp, need - xp, xp_now + xp
+            hours += n * r.hours_per_unit
+            used[r.name] = used.get(r.name, 0) + n
+            flag = "" if r.verified else " (xp unverified)"
+            with_bonus = f", {paid:,.0f} of it banked bonus xp" if paid else ""
+            at = f"at {skill} {level}: " if later else ""
+            steps.append(f"{at}use {n} x {r.name}{f' from {r.source}' if r.source else ''} on {skill} "
+                         f"(~{gained:,.0f} xp{with_bonus}){flag}")
         if need <= 0:
             break
-        # One unit at a time: level-scaled xp grows as each unit raises the level.
-        n, gained, paid = 0, 0.0, 0.0
-        while n < r.units and need > 0:
-            xp = r.xp_per_unit(level_at_xp(skill, current_xp + used_xp), skill)
-            extra = min(xp, bonus_left) if r.trained else 0.0  # bonus xp on top of trained xp
-            bonus_left -= extra
-            paid += extra
-            xp += extra
-            n, gained, used_xp, need = n + 1, gained + xp, used_xp + xp, need - xp
-        hours += n * r.hours_per_unit
-        used[r.name] = used.get(r.name, 0) + n
-        flag = "" if r.verified else " (xp unverified)"
-        with_bonus = f", {paid:,.0f} of it banked bonus xp" if paid else ""
-        steps.append(f"use {n} x {r.name}{f' from {r.source}' if r.source else ''} on {skill} "
-                     f"(~{gained:,.0f} xp{with_bonus}){flag}")
+        if xp_now != spent_at:  # a lump raised the level: look again from there before training on
+            spent_at = xp_now
+            continue
+        nxt = min((r.min_level for r in pending if used.get(r.name, 0) < r.units and r.min_level > level),
+                  default=None)
+        if nxt is None or xp_at(skill, nxt) >= target_xp:
+            break
+        reach = int(xp_at(skill, nxt))
+        segments.append((int(xp_now), reach))
+        need -= reach - xp_now
+        xp_now = spent_at = reach
     plan = LevelPlan(hours, steps, used_xp, resources_used=used)
-    if need <= 0:
+    if need <= 0 and not segments:
         return plan
-    start = int(current_xp + used_xp)
-    bonus = _gather_bonus(plan, pool, skill, level_at_xp(skill, start), need, bonus_left) if use_bonus else 0.0
+    if need > 0:
+        segments.append((int(xp_now), int(target_xp)))
+    total = sum(b - a for a, b in segments)
+    start = segments[0][0]
+    bonus = _gather_bonus(plan, pool, skill, level_at_xp(skill, start), total, bonus_left) if use_bonus else 0.0
     if banked_bonus and not use_bonus:
         steps.append(f"{banked_bonus:,.0f} banked {skill} bonus xp can't be used on free-to-play")
+
+    def stretch_hours(lo: float, hi: float) -> float:
+        """Training hours for the trained xp between `lo` and `hi`, counted along the segments."""
+        out, seen = 0.0, 0.0
+        for a, b in segments:
+            s, e = max(lo, seen), min(hi, seen + b - a)
+            if e > s:
+                out += cost.hours_for_xp(skill, int(a + s - seen), int(a + e - seen))
+            seen += b - a
+        return out
+
     # Each trained xp is worth 1 + bonus (while bonus lasts) + urn share. Bonus xp pays 1:1 on the
     # first `bonus` trained xp, so it covers (2 + u) * bonus of the climb; after that, 1 + u per xp.
     u = urn.share if urn else 0.0
-    boosted_to = min(target_xp, int(start + (2 + u) * bonus))
-    grind = cost.hours_for_xp(skill, start, boosted_to) / (2 + u) + cost.hours_for_xp(skill, boosted_to, target_xp) / (1 + u)
-    trained = (boosted_to - start) / (2 + u) + (target_xp - boosted_to) / (1 + u)
-    plan.bonus_xp, plan.grind_hours = (boosted_to - start) / (2 + u), grind
+    boosted = min(total, int((2 + u) * bonus))
+    grind = stretch_hours(0, boosted) / (2 + u) + stretch_hours(boosted, total) / (1 + u)
+    trained = boosted / (2 + u) + (total - boosted) / (1 + u)
+    plan.bonus_xp, plan.grind_hours = boosted / (2 + u), grind
     plan.hours += grind
     if urn:
         plan.urn_xp = trained * u
@@ -388,7 +433,7 @@ def plan_level(cost, pool: ResourcePool | None, skill: str, current_xp: int, cur
         steps.append(f"carry {n:,} {urn.name}s ({how}"
                      + (f", {n:,} {urn.rune}" if urn.rune else "") + f"): +{plan.urn_xp:,.0f} xp")
     if used_xp or plan.bonus_xp or urn:
-        steps.append(f"then train {skill} ~{grind:.1f}h")
+        steps.append(f"then train {skill} ~{grind:.1f}h" + (" in all, between the levels above" if len(segments) > 1 else ""))
     return plan
 
 

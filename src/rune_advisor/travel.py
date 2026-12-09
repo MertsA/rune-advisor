@@ -834,6 +834,49 @@ def what_if(player: PlayerState, kinds: str | list[str], quests: tuple[str, ...]
     return bank_trip(kinds, player, deposit, Assume(frozenset(quests), tuple(sorted((levels or {}).items()))))
 
 
+@dataclass
+class Visit:
+    seconds: float      # from wherever the player stands (by their teleports) to the place, one way
+    place: Place
+    steps: list[Step]
+    flags: list[str]
+
+    @property
+    def how(self) -> str:
+        s = f"to the {self.place.name} at {self.place.x},{self.place.y}: {Trip._leg(self.steps)}, {self.seconds:.0f} s"
+        return s + ("; relies on " + "; ".join(self.flags) if self.flags else "")
+
+
+def visit(kind: str, player: PlayerState, name: str | None = None, assume: Assume = Assume()) -> Visit | None:
+    """The quickest way from anywhere to a reachable place of `kind` (named `name`, when given): a teleport the
+    player has, then walks, edges and networks. One way. None when there is no table or no such place is reachable
+    (the caller keeps its own estimate and says so)."""
+    t = table()
+    if t is None:
+        return None
+
+    def search():
+        return _dijkstra(graph(player, assume), {ANY: 0.0})
+
+    dist, prev = _cached(player, ("from anywhere", assume), search)
+    places = [p for p in t.by_kind.get(kind, ()) if (name is None or p.name == name) and p.index in dist]
+    if not places:
+        return None
+    place = min(places, key=lambda p: (dist[p.index], p.index))
+    steps = _path(prev, place.index, False)
+    flags = []
+    for s in steps:
+        if s.flag and s.flag not in flags:
+            flags.append(s.flag)
+    return Visit(dist[place.index], place, steps, flags)
+
+
+def teleport_seconds(page: str) -> float | None:
+    """The table's seconds for a teleport by its wiki page ("Memory strand"), or None when the table has none."""
+    t = table()
+    return next((tp.seconds for tp in t.teleports if tp.name == page), None) if t else None
+
+
 def fallback_tiles(a: tuple[int, int], b: tuple[int, int]) -> int:
     """A pair with no stored path: straight line x FALLBACK_FACTOR (ASSUMED; the caller must say so)."""
     return math.ceil(math.hypot(a[0] - b[0], a[1] - b[1]) * FALLBACK_FACTOR)
