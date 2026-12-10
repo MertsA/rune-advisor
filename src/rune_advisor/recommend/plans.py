@@ -110,6 +110,9 @@ class Plan:
     # Real-time hours the plan waits on beside its play (patch growth, weekly shop stock, a weekly points cap).
     # Parts wait side by side, so adding plans keeps the longest wait.
     calendar_hours: float = 0.0
+    # Xp the plan's activities earn, by skill (Daemonheim floors' Dungeoneering xp): a roadmap counts it toward a
+    # level goal that trains the skill (roadmap.Roadmap.xp_credit).
+    xp: dict[str, float] = field(default_factory=dict)
 
     @property
     def net_hours(self) -> float:
@@ -145,6 +148,8 @@ class Plan:
         self.guessed_hours += other.guessed_hours
         self.skill_hours += other.skill_hours
         self.calendar_hours = max(self.calendar_hours, other.calendar_hours)
+        for skill, xp in other.xp.items():
+            self.xp[skill] = self.xp.get(skill, 0.0) + xp
         return self
 
 
@@ -614,15 +619,18 @@ def lore_plan(ctx: Context, name: str, desc: str) -> Plan | None:
                     steps=[f"{label}: ~{1 / s['per_kill']:,.0f} kills on its floors (~{hours:.1f}h at "
                            f"{lore.DG_KILLS_PER_HOUR} an hour; {why})"])
     # A Daemonheim find at a floor's end: solo large floors at the Dungeoneering model's pace, their xp earned.
-    floors = lore.floors_expected(s)
+    share = lore.shared_share(ctx.player, s)
+    floors = lore.floors_expected(s) * share
     minutes, mine = dg.floor_minutes(ctx.player)
     hours = floors * minutes / 60
     level = ctx.player.level("Dungeoneering")
     xp = floors * dg.floor_xp(level, min(int(s["floor"]), dg.highest_floor(level)))
+    shared = f", its share of {lore.theme(int(s['floor']))} floors hunted with the other finds there" if share < 1 else ""
     return Plan(hours=hours, reward_hours=xp_hours_saved(ctx, "Dungeoneering", xp), skills={"Dungeoneering"},
-                uncertain=True, needs=[f"{label} (~{floors:.0f} floors)"],
+                xp={"Dungeoneering": xp}, uncertain=True, needs=[f"{label} (~{floors:.1f} floors)"],
                 unknowns=[f"{label}: {why}"] + ([] if mine else [f"{minutes:g} min a solo large floor ASSUMED"]),
-                steps=[f"{label}: ~{floors:.0f} Daemonheim floors (~{hours:.1f}h, ~{xp:,.0f} Dungeoneering xp; {why})"])
+                steps=[f"{label}: ~{floors:.1f} Daemonheim floors{shared} (~{hours:.1f}h, ~{xp:,.0f} Dungeoneering "
+                       f"xp; {why})"])
 
 
 def _lorehound(plan: Plan) -> Plan:

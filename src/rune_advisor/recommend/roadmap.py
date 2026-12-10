@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 from ..cost import WIKI_SKILL_NAMES
 from ..sources.plugin_db import SKILLTYPE_TO_NAME
-from ..xp import SKILL_ALIASES, _skills
+from ..xp import SKILL_ALIASES, _skills, xp_at
 from .base import Context
 from .joint import JointPlan, joint_plan
 from .plans import Plan, quests_plan, tally_plan
@@ -43,6 +43,7 @@ class Roadmap:
     activities: list[Activity] = field(default_factory=list)
     joint: JointPlan | None = None
     quest_plan: Plan | None = None
+    start_xp: dict[str, float] = field(default_factory=dict)  # the player's xp when the roadmap starts
 
     @property
     def skill_hours(self) -> float:
@@ -62,8 +63,26 @@ class Roadmap:
         return sum(s.plan.calendar_hours for s in self.joint.steps) if self.joint else 0.0
 
     @property
+    def xp_credit(self) -> dict[str, float]:
+        """{skill: training hours} the activities' own xp saves a level goal of the plan in that skill (Daemonheim lore
+        floors are Dungeoneering training): their xp, up to what the goal trains, at the goal's hours per xp."""
+        if not self.joint:
+            return {}
+        earned: dict[str, float] = {}
+        for a in self.activities:
+            for skill, xp in a.plan.xp.items():
+                earned[skill] = earned.get(skill, 0.0) + xp
+        out = {}
+        for skill, xp in earned.items():
+            steps = [st for st in self.joint.steps if st.skill == skill]
+            trained = xp_at(skill, max((st.target for st in steps), default=0)) - self.start_xp.get(skill, 0.0)
+            if steps and trained > 0:
+                out[skill] = min(xp, trained) * sum(st.plan.hours for st in steps) / trained
+        return out
+
+    @property
     def hours(self) -> float:
-        return self.skill_hours + self.quest_hours + self.activity_hours
+        return self.skill_hours + self.quest_hours + self.activity_hours - sum(self.xp_credit.values())
 
     @property
     def uncertain_hours(self) -> float:
@@ -176,6 +195,7 @@ def roadmap(ctx: Context, targets: str | list[str]) -> Roadmap:
     p = ctx.player
     goals = [(s, lvl) for s, lvl in sorted(rm.skills.items()) if p.level(s) < lvl]
     rm.skills = dict(goals)
+    rm.start_xp = {s: p.xp(s) for s, _ in goals}
     rm.joint = joint_plan(ctx, goals) if goals else None
     rm.quest_plan = quests_plan(ctx, sorted(rm.quests)) if rm.quests else None
     # Activities come after the skills: cost them on the player the skill plans end with (so items

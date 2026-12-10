@@ -632,6 +632,8 @@ def roadmap(player: str, targets: list[str] = typer.Argument(
     console.print(f"[bold]{target}[/bold] for {ctx.player.name}: {len(rm.achievements)} unfinished achievements, "
                   f"~{rm.hours:,.0f}h ({rm.uncertain_hours:,.0f}h of it rough)")
     console.print(f"  skills ~{rm.skill_hours:,.0f}h, quests ~{rm.quest_hours:,.0f}h, other activities ~{rm.activity_hours:,.0f}h")
+    for skill, hours in rm.xp_credit.items():
+        console.print(f"  less ~{hours:,.0f}h of {skill} training the activities' own {skill} xp does", highlight=False)
     if rm.calendar_hours:
         console.print(f"  plus ~{rm.calendar_hours / 24:,.0f} days of waiting on farming growth and Managing Miscellania "
                       "(runs in the background while you do the rest)")

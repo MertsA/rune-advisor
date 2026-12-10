@@ -5500,3 +5500,39 @@ def test_lore_flags_cost_where_they_are_found():
     oreb = achievement_plan(ctx, "Diary of Oreb")
     assert not oreb.guessed_hours and lore.LOREHOUND_NOTE in oreb.unknowns
     assert lore.item_names("Ancient Tarddian journals")[-1] == "Ancient Tarddian journal"
+
+
+def test_daemonheim_lore_shares_floors_and_its_xp_counts_toward_dungeoneering():
+    from rune_advisor import lore
+    from rune_advisor.mechanics import dungeoneering as dg
+    from rune_advisor.models import Achievement, Skill
+    from rune_advisor.recommend.joint import JointPlan, JointStep
+    from rune_advisor.recommend.plans import Plan, achievement_plan
+    from rune_advisor.recommend.roadmap import Activity, Roadmap
+
+    def flags(*names):
+        return [{"kind": "varBit", "description": n, "complete": False, "group": 0} for n in names]
+
+    p = PlayerState(name="PlayerOne", skills={"Dungeoneering": Skill("Dungeoneering", 110, xp_for_level(110))})
+    p.achievements = {
+        "History of Bilrach": Achievement("History of Bilrach", 10, False, category="Lore / Books", requirements=flags(
+            *(f"Mysterious chronicle (part {n})" for n in range(25, 31)))),
+        "Behemoth Notes": Achievement("Behemoth Notes", 10, False, category="Lore / Books",
+                                      requirements=flags("Behemoth notes (part 5)")),
+        "Stalker Notes": Achievement("Stalker Notes", 10, False, category="Lore / Books",
+                                     requirements=flags("Stalker notes (part 5)")),
+    }
+    ctx = Context(player=p, cost=CostModel.default(player=p))
+    hour = dg.floor_minutes(p)[0] / 60
+    # Warped: six chronicles (4 floors each) and two bosses (6 x 1.5 floors) on the same floors: 24, not 36.
+    plans = [achievement_plan(ctx, n) for n in p.achievements]
+    assert sum(pl.hours for pl in plans) == pytest.approx(24 * hour)
+    assert lore.shared_share(p, lore.spec("Behemoth Notes", "Behemoth notes (part 5)")[1]) == pytest.approx(24 / 36)
+    # Their floors' xp is Dungeoneering training the roadmap's goal no longer needs.
+    xp = sum(pl.xp["Dungeoneering"] for pl in plans)
+    step = JointStep("Dungeoneering", 117, 100.0, Plan(hours=100.0))
+    rm = Roadmap(target="t", activities=[Activity("History of Bilrach", pl) for pl in plans],
+                 joint=JointPlan(steps=[step]), start_xp={"Dungeoneering": p.xp("Dungeoneering")})
+    trained = xp_for_level(117) - p.xp("Dungeoneering")
+    assert rm.xp_credit["Dungeoneering"] == pytest.approx(min(xp, trained) * 100.0 / trained)
+    assert rm.hours == pytest.approx(100.0 + 24 * hour - rm.xp_credit["Dungeoneering"])
