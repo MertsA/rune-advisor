@@ -5464,3 +5464,39 @@ def test_garden_of_kharid_favour_by_herb_runs(monkeypatch):
     assert first.choice.seed == "Guam seed" and first.runs == pytest.approx(6800 / (9 * 4 * 10))
     assert first.hours == pytest.approx(first.runs * (8 / 60 + 36 * 30 / 3600))
     assert first.xp == pytest.approx(first.runs * 9 * 100)
+
+
+def test_lore_flags_cost_where_they_are_found():
+    from rune_advisor import lore
+    from rune_advisor.mechanics import dungeoneering as dg
+    from rune_advisor.models import Achievement, Skill
+    from rune_advisor.recommend.plans import achievement_plan
+
+    def flags(*names):
+        return [{"kind": "varBit", "description": n, "complete": False, "group": 0} for n in names]
+
+    p = PlayerState(name="PlayerOne", skills={"Dungeoneering": Skill("Dungeoneering", 110, xp_for_level(110)),
+                                              "Magic": Skill("Magic", 99, xp_for_level(99))})
+    p.achievements = {
+        "Grave Records": Achievement("Grave Records", 10, False, category="Lore / Books",
+                                     requirements=flags(*(f"Entry {n}" for n in range(1, 12)))),
+        "History of Bilrach": Achievement("History of Bilrach", 10, False, category="Lore / Books",
+                                          requirements=flags("Mysterious chronicle (part 29)")),
+        "Marmaros and Thok Letters": Achievement("Marmaros and Thok Letters", 10, False, category="Lore / Books",
+                                                 requirements=flags("M. and Thok letter (part 1)")),
+        "Diary of Oreb": Achievement("Diary of Oreb", 10, False, category="Lore / Books",
+                                     requirements=flags("The Magister's Journal #1")),
+    }
+    ctx = Context(player=p, cost=CostModel.default(player=p))
+    # One run of the Sanctum picks up every page: its hours split among the open flags, not 11 guesses.
+    grave = achievement_plan(ctx, "Grave Records")
+    assert grave.hours == pytest.approx(lore.data()["achievements"]["Grave Records"]["once"]) and not grave.guessed_hours
+    # A chronicle: a 1/4 chance at a floor's end, four floors at the floor model's pace, their xp earned on the way.
+    bilrach = achievement_plan(ctx, "History of Bilrach")
+    assert bilrach.hours == pytest.approx(4 * dg.floor_minutes(p)[0] / 60) and bilrach.reward_hours > 0
+    letter = achievement_plan(ctx, "Marmaros and Thok Letters")
+    assert letter.hours == pytest.approx(1000 / lore.DG_KILLS_PER_HOUR)
+    # "#1" is the drop table's "1"; a lore drop says the lorehound bonus isn't counted.
+    oreb = achievement_plan(ctx, "Diary of Oreb")
+    assert not oreb.guessed_hours and lore.LOREHOUND_NOTE in oreb.unknowns
+    assert lore.item_names("Ancient Tarddian journals")[-1] == "Ancient Tarddian journal"

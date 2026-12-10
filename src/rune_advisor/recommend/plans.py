@@ -18,7 +18,7 @@ from ..sources.plugin_db import SKILLTYPE_TO_NAME
 from ..cost import WIKI_SKILL_NAMES
 from ..xp import SKILL_ALIASES, lamp_xp, level_cap, xp_at
 from .base import Context
-from .. import blessings, garden_of_kharid, hets_oasis, invention, requirements, respect
+from .. import blessings, garden_of_kharid, hets_oasis, invention, lore, requirements, respect
 from ..reputation import BEST_REP_PER_HOUR, FACTION_ACHIEVEMENTS
 from . import gathering
 
@@ -559,6 +559,78 @@ def _with_levels(ctx: Context, r, plan: Plan) -> Plan:
     return plan
 
 
+def _open_flags(a) -> list[dict]:
+    return [t for t in a.requirements if t.get("kind") not in ("skill", "quest", "achievement") and not t.get("complete")]
+
+
+def lore_plan(ctx: Context, name: str, desc: str) -> Plan | None:
+    """A Lore achievement's flag from where it is found (lore.py): a drop under another name, Daemonheim floors, a
+    visit, a shop's currency. None when the table doesn't know it and no item matches."""
+    from ..mechanics import dungeoneering as dg
+
+    a = ctx.player.achievements.get(name)
+    found = lore.spec(name, desc)
+    if found is None:
+        if not (a and lore.is_lore(a.category) and desc):
+            return None
+        for item in lore.item_names(desc):
+            if got := item_plan(ctx, item, gather=False):
+                return _lorehound(got)
+        return None
+    entry, s = found
+    why = s.get("why") or entry.get("why", "")
+    label = desc or name
+    assumed = [why] if "ASSUMED" in why else []
+    if "once" in s:
+        flags = _open_flags(a) if a else []
+        hours = s["once"] / max(1, len(flags))
+        plan = Plan(hours=hours, uncertain=bool(assumed), unknowns=assumed, needs=[label],
+                    steps=[f"{label}: ~{hours:.2f}h ({why})"])
+        if not flags or flags[0].get("description", "") == desc:  # levels once, with the first open flag
+            for skill, level in (entry.get("levels") or {}).items():
+                plan.add(skill_plan(ctx, skill, int(level)))
+        return plan
+    if "units" in s:
+        hours = s["units"] * entry["unit_hours"]
+        return Plan(hours=hours, uncertain=True, unknowns=[why], needs=[f"{label} ({s['units']} {entry['unit']})"],
+                    steps=[f"{label}: {s['units']} {entry['unit']} (~{hours:.1f}h: {why})"])
+    if "item" in s and "kills" in s:
+        r = ctx.activities.rate(s["source"])
+        if r is None or not r.per_hour:
+            return None
+        hours = s["kills"] / r.per_hour
+        return _lorehound(_with_levels(ctx, r, Plan(
+            hours=hours, reward_hours=activity_xp_hours(ctx, r, hours), skills=set(r.xp_per_hour),
+            needs=[f"{s['item']} from {r.source} (~{hours:.1f}h)"],
+            unknowns=["kill rate estimated from gear"] if r.how.startswith("estimated") else [],
+            steps=[f"get {s['item']}: ~{s['kills']:,.0f} kills of {r.source} (~{hours:.1f}h at {r.how}; {why})"])))
+    if "item" in s:
+        got = item_plan(ctx, s["item"], gather=False)
+        return _lorehound(got) if got else None
+    if "per_kill" in s:  # a monster's roll: kills on small floors
+        hours = lore.kill_hours(s)
+        return Plan(hours=hours, uncertain=True, skills={"Dungeoneering"}, needs=[f"{label} (~{hours:.1f}h)"],
+                    unknowns=[f"{label}: {why}", f"{lore.DG_KILLS_PER_HOUR} Daemonheim kills an hour ASSUMED"],
+                    steps=[f"{label}: ~{1 / s['per_kill']:,.0f} kills on its floors (~{hours:.1f}h at "
+                           f"{lore.DG_KILLS_PER_HOUR} an hour; {why})"])
+    # A Daemonheim find at a floor's end: solo large floors at the Dungeoneering model's pace, their xp earned.
+    floors = lore.floors_expected(s)
+    minutes, mine = dg.floor_minutes(ctx.player)
+    hours = floors * minutes / 60
+    level = ctx.player.level("Dungeoneering")
+    xp = floors * dg.floor_xp(level, min(int(s["floor"]), dg.highest_floor(level)))
+    return Plan(hours=hours, reward_hours=xp_hours_saved(ctx, "Dungeoneering", xp), skills={"Dungeoneering"},
+                uncertain=True, needs=[f"{label} (~{floors:.0f} floors)"],
+                unknowns=[f"{label}: {why}"] + ([] if mine else [f"{minutes:g} min a solo large floor ASSUMED"]),
+                steps=[f"{label}: ~{floors:.0f} Daemonheim floors (~{hours:.1f}h, ~{xp:,.0f} Dungeoneering xp; {why})"])
+
+
+def _lorehound(plan: Plan) -> Plan:
+    plan.uncertain = True
+    plan.unknowns = plan.unknowns + [lore.LOREHOUND_NOTE]
+    return plan
+
+
 def tally_plan(ctx: Context, name: str, t: dict, many: bool = False) -> Plan:
     """Cost of a tally/flag test: from the activity it counts when we can tell (recommend/activities.py),
     or the item it names (made, bought or looted: recommend/gathering.py), else a generous guess (at
@@ -577,6 +649,8 @@ def tally_plan(ctx: Context, name: str, t: dict, many: bool = False) -> Plan:
             "daily-capped), less whatever skilling in the district earns on the way"])
     if name in respect.ACHIEVEMENTS and desc in respect.PRICES:
         return respect_plan(ctx, desc)
+    if (got := lore_plan(ctx, name, desc)) is not None:
+        return got
     if desc and (got := item_plan(ctx, desc, gather=total <= 1)):
         return got
     wiki_desc = ctx.achievement_descriptions.get(name, "")
