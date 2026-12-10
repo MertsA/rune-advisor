@@ -25,8 +25,9 @@ best monster as if it could be farmed). So a master is rated over everything it 
   things only assignments give: Slayer xp to a level, Slayer points for what they haven't bought (tool belt
   unlocks), and drops that only fall on assignment (hexcrest, focus sight: the Slayer helmet's magic and ranged
   halves). A master is the nine tasks in ten of a streak; every tenth always goes to the best-paying master the
-  player can use. The master that gets through everything wanted soonest is the one planned (`Model.choice`), and
-  its row is the skill's training row.
+  player can use. The streak is run until it has everything wanted but the xp; then the streak paying the most
+  Slayer xp takes over (`Model.phases`, two method rows). The streak that gets through everything soonest that way is
+  the one planned (`Model.choice`).
 
 Not modelled: preferring and cancelling tasks, extending them, ordinary Slayer contracts (20% xp off
 assignment), Soul Reaper assignments' Slayer xp, the Raptor,
@@ -76,6 +77,18 @@ MAX_GUIDE_KILLS = 1500.0  # kills an hour above this aren't believed (drops.py's
 TASK_ONLY_WANTS = {"Hexcrest": "Jungle strykewyrms", "Focus sight": "Desert strykewyrms"}
 ELITE_DUNGEON_DROP = "Dungeoneering token"
 ELITE_DUNGEONS = ("(Dragonkin Laboratory)", "(The Shadow Reef)", "(Temple of Aminishi)", "(The Zamorakian Undercity)")
+# Versions of a monster that only exist inside an activity (a D&D, a minigame): no spot to fight a task at.
+ACTIVITY_ONLY = ("(Sinkholes)", "(Temple Trekking)", "(Heart of Gielinor)", "(Wilderness Flash Events)",
+                 "(Faction PvP)", "(Dominion Tower)")
+# Monsters that only appear beside another (the wiki's pages): the God Wars Dungeon generals' bodyguards respawn
+# with their general, and the Summoned skeleton is raised in the Shadow Reef elite dungeon. Each had been picked
+# as a task's best spot (goblins, lesser demons, skeletons) at the sim's capped kill rate.
+NOT_SPOTS = frozenset({
+    "Sergeant Strongstack", "Sergeant Steelwill", "Sergeant Grimspike",  # General Graardor
+    "Starlight", "Growler", "Bree",  # Commander Zilyana
+    "Tstanon Karlak", "Zakl'n Gritch", "Balfrug Kreeyath",  # K'ril Tsutsaroth
+    "Flight Kilisa", "Flockleader Geerin", "Wingman Skree",  # Kree'arra
+    "Summoned skeleton"})
 
 
 @cache
@@ -258,7 +271,8 @@ class Model:
             if not m.get("slayer_xp") or not record.get("life_points") or name in bosses() or cannot_farm(name) \
                     or source_quests(self.p, name) or (m.get("slayer_level") or 0) > self.p.level("Slayer") \
                     or (m.get("members", True) and not self.p.members) or spawned_from(name) \
-                    or name.endswith(ELITE_DUNGEONS) or name.endswith("(summoned)") \
+                    or name.endswith(ELITE_DUNGEONS) or name.endswith("(summoned)") or name.endswith(ACTIVITY_ONLY) \
+                    or name in NOT_SPOTS \
                     or any(line[0] == ELITE_DUNGEON_DROP for line in sources.get(name, ())):
                 continue
             out.append((name, record, m["slayer_xp"]))
@@ -436,14 +450,38 @@ class Model:
         hexcrest before Sumona) is out of reach whatever is chosen, so it decides nothing."""
         return {what for s in self.strategies() for what, hours in s.needs.items() if hours != float("inf")}
 
-    def choice(self) -> "Strategy | None":
-        """The streak that gets through everything wanted (and within reach) soonest, most xp an hour when nothing
-        is."""
-        within = self.reachable()
+    def best_xp(self) -> "Strategy | None":
+        """The streak paying the most Slayer xp an hour: the one to train on once nothing else is wanted."""
+        return max(self.strategies(), key=lambda s: s.xp_per_hour, default=None)
 
-        def hours(s: Strategy) -> float:
-            return max((h for what, h in s.needs.items() if what in within), default=0.0)
-        return min(self.strategies(), key=lambda s: (hours(s), -s.xp_per_hour), default=None)
+    def first_hours(self, s: Strategy) -> float:
+        """Hours of the streak until it has everything wanted but the xp (points, task-only drops), within reach."""
+        within, xp = self.reachable(), f"Slayer {self.wants().level}"
+        return max((h for what, h in s.needs.items() if what in within and what != xp), default=0.0)
+
+    def total_hours(self, s: Strategy) -> float:
+        """Hours to everything wanted when `s` runs until all but the xp is had and the most-xp streak finishes
+        the xp (`phases`)."""
+        best, first = self.best_xp(), self.first_hours(s)
+        left = max(0.0, self.wants().xp - s.xp_per_hour * first)
+        return first + (left / best.xp_per_hour if left and best.xp_per_hour else 0.0)
+
+    def choice(self) -> "Strategy | None":
+        """The streak to start on: the one that gets through everything wanted soonest when the most-xp streak
+        takes over once only xp is left (`phases`); most xp an hour when nothing is wanted."""
+        return min(self.strategies(), key=lambda s: (self.total_hours(s), -s.xp_per_hour), default=None)
+
+    def phases(self) -> list[tuple["Strategy", float | None]]:
+        """[(streak, hours)]: the chosen streak until it has all but the xp, then the most-xp streak with no end.
+        Until 2026-12-10 the chosen streak (points first: Jacquelyn's quick tasks) was the rate all the way to
+        Slayer 115, half the xp an hour of Laniakea's assignments."""
+        pick, best = self.choice(), self.best_xp()
+        if pick is None:
+            return []
+        first = self.first_hours(pick)
+        if pick is best or first <= 0:
+            return [(pick, None)]
+        return [(pick, first), (best, None)]
 
     def current(self) -> tuple[str, int, float | None] | None:
         """(assignment, kills left, hours to finish it) for the task in hand: the only Slayer xp there is until it
@@ -488,13 +526,14 @@ def method_rows(player: PlayerState) -> list[dict]:
     r = pick.master
     slowest = sorted(r.tasks, key=lambda t: t[2].xp_per_hour)[:3]
     contracts = sorted({f"{t.task} in {t.contract}" for _, _, t in r.tasks if t.contract})
-    others = sorted((s for s in mdl.strategies() if s is not pick), key=lambda s: s.hours)[:3]
+    others = sorted((s for s in mdl.strategies() if s is not pick), key=mdl.total_hours)[:3]
     assumptions = [
         *([f"first your {now[1]:,} {now[0]} left" + (f" (~{now[2]:.1f}h)" if now[2] is not None else "")] if now else []),
-        "chosen for what only assignments give you: " + (", ".join(f"{k} in ~{h:,.0f}h" for k, h in pick.needs.items())
+        "chosen for what only assignments give you (the most-xp streak finishing the xp): "
+        + (", ".join(f"{k} in ~{h:,.0f}h" for k, h in pick.needs.items())
                                                            or "nothing left but xp"),
         *([f"prefer {', '.join(pick.prefers)} (100 points each): about twice as likely to be assigned"] if pick.prefers else []),
-        *([f"against {', '.join(f'{s.master.master} ~{s.hours:,.0f}h' for s in others)}"] if others else []),
+        *([f"against {', '.join(f'{s.master.master} ~{mdl.total_hours(s):,.0f}h' for s in others)}"] if others else []),
         f"~{pick.points_per_hour:,.0f} Slayer points an hour ({r.points:g} a task; every tenth task from {pick.tenth.master}: "
         "x5, x15 on the 50th)",
         f"{len(r.tasks)} assignments by their weighting; ~{r.task_hours * 60:.0f} min a task with "
@@ -514,17 +553,43 @@ def method_rows(player: PlayerState) -> list[dict]:
             f"{t.task} at {t.monster} {t.kills_per_hour:,.0f} kills an hour (x{t.over_guide:.2f} the guide's)"
             for t in over[:6]) + (f" and {len(over) - 6} more" if len(over) > 6 else "")
             + " (the sim's figures, unchecked: spawns may not keep up)")
-    return [row("Slayer", pick.name, 1, None, pick.xp_per_hour, activity=ACTIVITY, whole_skill=True, assumptions=assumptions,
-                **({"over_guide": round(over[0].over_guide, 2)} if over else {}))]
+    out = [row("Slayer", pick.name, 1, None, pick.xp_per_hour, activity=ACTIVITY, whole_skill=True, assumptions=assumptions,
+               **({"over_guide": round(over[0].over_guide, 2)} if over else {}))]
+    phases = mdl.phases()
+    if len(phases) > 1:
+        from ..xp import level_at_xp, level_cap
+
+        first, (best, _) = phases[0][1], phases[1]
+        # The most-xp streak from the first level after the chosen streak's hours: "only the same method's next
+        # row ends it" (cost.open_ended), so the faster row takes over there.
+        start = level_at_xp("Slayer", player.xp("Slayer") + pick.xp_per_hour * first) + 1
+        if start <= level_cap("Slayer", player.members):
+            out.append(row("Slayer", best.name, start, None, best.xp_per_hour, activity=ACTIVITY, whole_skill=True,
+                           assumptions=[f"after ~{first:,.0f}h of {pick.name} (until "
+                                        + ", ".join(k for k in pick.needs if k != f"Slayer {mdl.wants().level}")
+                                        + " are had): the streak paying the most Slayer xp",
+                                        f"~{best.points_per_hour:,.0f} Slayer points an hour",
+                                        f"{len(best.master.tasks)} assignments by their weighting; "
+                                        f"~{best.master.task_hours * 60:.0f} min a task"]))
+    return out
 
 
-def kills_per_hour(player: PlayerState) -> dict[str, float]:
-    """Kills an hour of Slayer of each monster the planned streak fights (`Model.choice`): nine tasks in ten from its
-    master, every tenth from the tenth's, each assignment by its weighting and average amount, overhead included.
-    What the assignments drop comes from these (herb seeds for herb runs: Context.seed_drops)."""
-    pick = model(player).choice()
-    if pick is None:
-        return {}
+def kills(player: PlayerState, hours: float) -> dict[str, float]:
+    """Kills of each monster in `hours` of Slayer as planned (`Model.phases`): each streak's nine tasks in ten from
+    its master and every tenth from the tenth's, each assignment by its weighting and average amount, overhead
+    included. What the assignments drop comes from these (herb seeds for herb runs: Context.seed_drops)."""
+    out: dict[str, float] = {}
+    for s, length in model(player).phases():
+        spent = hours if length is None else min(hours, length)
+        for m, k in _kills_per_hour(s).items():
+            out[m] = out.get(m, 0.0) + k * spent
+        hours -= spent
+        if hours <= 0:
+            break
+    return out
+
+
+def _kills_per_hour(pick: Strategy) -> dict[str, float]:
     kills: dict[str, float] = {}
     hours = 0.0
     for rated, share in ((pick.master, 9), (pick.tenth, 1)):

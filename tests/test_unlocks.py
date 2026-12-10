@@ -403,6 +403,51 @@ def test_slayer_master_follows_what_only_assignments_give():
     assert slayer.CONTRACT_DUNGEONEERING == {"Kal'gerion demons": 90}
 
 
+def test_slayer_switches_to_the_most_xp_streak_once_only_xp_is_left():
+    from rune_advisor.cost import CostModel
+    from rune_advisor.mechanics import slayer
+    from dataclasses import replace
+
+    from rune_advisor.xp import level_at_xp
+
+    p = _player(done=("Smoking Kills", "Shilo Village", "Lost City"), bank={"Full slayer helmet": 1}, Attack=99,
+                Strength=99, Defence=99, Hitpoints=99, Prayer=95, Slayer=80)
+    mdl = slayer.model(p)
+    assert mdl.phases() == [(mdl.best_xp(), None)]  # nothing but xp wanted: the most-xp streak from the start
+    # Points still to earn and little xp: the quickest points streak first, then the most-xp streak. (With much xp
+    # wanted, the points come along on the most-xp streak sooner.)
+    p = _player(done=("Smoking Kills", "Shilo Village", "Lost City"), bank={"Full slayer helmet": 1}, Attack=99,
+                Strength=99, Defence=99, Hitpoints=99, Prayer=95, Slayer=80)
+    mdl = slayer.model(p)
+    mdl._wants = replace(mdl.wants(), xp=100_000.0, points=2_000.0)
+    best = mdl.best_xp()
+    phases = mdl.phases()
+    assert len(phases) == 2 and phases[-1] == (best, None)
+    assert mdl.total_hours(mdl.choice()) == min(mdl.total_hours(s) for s in mdl.strategies())
+    (pick, first), _ = phases
+    assert first > 0 and pick.xp_per_hour < best.xp_per_hour
+    rows = slayer.method_rows(p)
+    assert [r["method"] for r in rows] == [pick.name, best.name]
+    start = rows[1]["level_min"]
+    assert start == level_at_xp("Slayer", p.xp("Slayer") + pick.xp_per_hour * first) + 1
+    cost = CostModel.default(extra_methods=rows)
+    assert cost.rate("Slayer", start - 1) == pytest.approx(pick.xp_per_hour)
+    assert cost.rate("Slayer", start) == pytest.approx(best.xp_per_hour)
+    # Kills follow the phases: past the first, the most-xp streak's monsters.
+    late = slayer.kills(p, first + 10)
+    assert sum(late.values()) > sum(slayer.kills(p, first).values())
+
+
+def test_task_spots_skip_bodyguards_and_activity_only_monsters():
+    from rune_advisor.mechanics import slayer
+
+    p = _player(Attack=99, Strength=99, Defence=99, Hitpoints=99, Prayer=95, Slayer=80)
+    picked = {n for task in ("Goblins", "Lesser demons", "Skeletons", "Bats", "Dogs", "Shades")
+              for n, _ in slayer.model(p).monsters(task)}
+    assert not picked & slayer.NOT_SPOTS
+    assert not any(n.endswith(slayer.ACTIVITY_ONLY) for n in picked)
+
+
 def test_one_whole_skill_row_sets_the_skills_rate_and_no_blocks_are_assumed():
     from rune_advisor.cost import CostModel
     from rune_advisor.mechanics import row, slayer

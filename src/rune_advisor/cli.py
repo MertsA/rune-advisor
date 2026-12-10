@@ -1357,13 +1357,16 @@ def slayer_cmd(player: str, master: str = typer.Option(None, help="List this mas
     console.print("Only assignments give you: " + (", ".join(wanted) or "nothing you are short of"), highlight=False)
     plans = Table("Nine in ten from", "Every tenth", "Slayer xp /h", "Points /h", "Book xp /h", "Hours until it is all had", "The slowest part")
     pick = mdl.choice()
-    for st in sorted(mdl.strategies(), key=lambda x: x.hours):
+    for st in sorted(mdl.strategies(), key=mdl.total_hours):
         slow = max(st.needs, key=st.needs.get) if st.needs else "-"
         plans.add_row(("> " if st is pick else "") + st.master.master, st.tenth.master, f"{st.xp_per_hour:,.0f}",
                       f"{st.points_per_hour:,.0f}", f"{st.book_xp_per_hour:,.0f}",
-                      "never" if st.hours == float("inf") else f"{st.hours:,.0f}", slow)
+                      "never" if mdl.total_hours(st) == float("inf") else f"{mdl.total_hours(st):,.0f}", slow)
     console.print(plans)
-    console.print(f"Planned: {pick.name}.", highlight=False)
+    console.print("Planned: " + ", then ".join(f"{s.name}" + (f" for ~{h:,.0f}h" if h is not None else "")
+                                               for s, h in mdl.phases()) + ".", highlight=False)
+    console.print("[dim]Hours: the streak until it has all but the xp, then the most-xp streak for the rest.[/dim]",
+                  highlight=False)
     console.print(f"[dim]No blocks are assumed (100 points each, {mdl.block_slots()} slots); "
                   f"{slayer.TASK_OVERHEAD_HOURS * 60:.0f} min a task assumed for getting it and getting there; preferring, "
                   "cancelling, ordinary contracts and reaper tasks aren't modelled.[/dim]", highlight=False)

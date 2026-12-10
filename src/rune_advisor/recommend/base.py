@@ -582,7 +582,7 @@ class Context:
 
     def seed_drops(self, skill: str, hours: float) -> dict[str, float]:
         """Herb seeds `hours` of the skill's training drops: Slayer's from the planned streak's assignments
-        (slayer.kills_per_hour), any other skill's from its top method's kills (as alch_income). Herb runs on them
+        (slayer.kills), any other skill's from its top method's kills (as alch_income). Herb runs on them
         are the Farming goal's (joint plans, herb_runs)."""
         from .. import herb_runs
         from ..mechanics import slayer
@@ -593,7 +593,7 @@ class Context:
         if top is None:
             return {}
         if top.get("activity") == slayer.ACTIVITY:
-            kills = {m: k * hours for m, k in slayer.kills_per_hour(self.player).items()}
+            kills = slayer.kills(self.player, hours)
         else:
             kph = kills_per_hour(top, skill, typical_rate(top))
             sources = top.get("drop_sources") or []
