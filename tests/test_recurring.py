@@ -159,3 +159,21 @@ def test_plant_power_tiers_bought_with_the_runs_favour():
     short = dict(full, **{"Herb patch of Torstol seed (2 a patch)": 5})
     assert herb_runs.tier_reached(p, short) == 1
     assert herb_runs.favour(p, full) == (12 * 2 + 42 * 4 + 7) * 45
+
+
+def test_uncharted_isles_nodes_are_a_days_worth_sharing_the_islands_three():
+    from rune_advisor import sim, uncharted_isles
+
+    p = _player(Woodcutting=99, Mining=99)
+    nodes = {r.name: r for r in uncharted_isles.resources(p)}
+    bamboo = nodes["Uncharted Isles: Golden Bamboo (a node's day)"]
+    rate = next(x for x in sim.woodcutting_rates(p) if x.activity == "Golden Bamboo (tree)")
+    assert bamboo.xp_fixed == pytest.approx(100 * rate.xp_per_item) and bamboo.skills == {"Woodcutting"}
+    assert bamboo.day_cap == (uncharted_isles.GROUP, 3) and bamboo.per_day == 3 and bamboo.trained
+    # Four days: twelve node-days at most, whatever the skill.
+    sized = for_window(ResourcePool(list(nodes.values())), 4).resources
+    assert sum(r.units for r in sized) == 12
+    assert not uncharted_isles.resources(_player(Woodcutting=50, Mining=50))
+    free = _player(Woodcutting=99)
+    free.members = False
+    assert not uncharted_isles.resources(free)

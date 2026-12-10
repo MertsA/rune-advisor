@@ -176,6 +176,9 @@ def load_pool(player: PlayerState, extra: list[dict[str, Any]] | None = None) ->
 
     pool += herb_runs.resources(player)
     pool += dnd.resources(player)
+    from . import uncharted_isles  # a claimed island's nodes, so much a day
+
+    pool += uncharted_isles.resources(player)
     if player.rested_xp:
         pool.append(Resource(name="rested xp", source="Aster (Fort Forinthry Town Hall)", star="small",
                              scale=0.01, units=player.rested_xp, all_at_once=True, cadence="regen",
