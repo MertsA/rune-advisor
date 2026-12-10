@@ -15,7 +15,7 @@ from . import datapkg
 from typing import Callable
 
 from .models import PlayerState
-from .resources import troll_book_xp
+from .resources import Resource, troll_book_xp
 from .xp import lamp_xp
 
 DATA = "dnd_resets.json"
@@ -336,4 +336,34 @@ def rewards(p: PlayerState) -> list[Reward]:
                       assumptions=[f"{EFFIGIES_PER_SESSION} effigies a session ({EFFIGIES_CRAFTED} built, in the incubator before time runs out)",
                                    "the hotspots' level-99 xp at your level",
                                    f"you train {EFFIGIES_PER_SESSION * EFFIGY_FILL_XP:,.0f} xp in the effigies' skills before the next session"]))
+    return out
+
+
+# Real days between resets: a reward comes in 1 / this a day.
+RESET_DAYS = {"daily": 1.0, "weekly": 7.0, "monthly": 365.25 / 12}
+
+
+def resources(p: PlayerState) -> list[Resource]:
+    """Every D&D's xp as recurring resources (resources.for_window): one reset per period over the days a level
+    plan lasts, spent only where it beats training. Fixed-skill xp is a resource per skill, each carrying the whole
+    reset's minutes (a plan for one skill gets the other skills' xp as a by-product it doesn't count); "choice" xp is
+    one resource for its skills, the minutes shared by its units. Left out: blocked rewards, rounds needing other
+    players on a Group Ironman (they can't take part), choices that come with xp elsewhere or give up urn xp
+    (effigies: dnd_tokens values those), and rewards with no xp."""
+    out: list[Resource] = []
+    for r in rewards(p):
+        if r.blocked or (r.players > 1 and p.group_ironman):
+            continue
+        per_day = 1 / RESET_DAYS[r.cadence]
+        source = f"{r.cadence} D&D" + (f"; assumes {'; '.join(r.assumptions)}" if r.assumptions else "")
+        for skill, xp in r.xp.items():
+            if xp > 0:
+                out.append(Resource(name=f"{r.dnd} ({skill} xp)", source=source, xp_fixed=xp, skills={skill},
+                                    hours_per_unit=r.minutes / 60, per_day=per_day, cadence=r.cadence, verified=True))
+        for c in r.choice:
+            if c.with_xp or c.forgone or c.units <= 0:
+                continue
+            out.append(Resource(name=f"{r.dnd} ({c.what})", source=source, xp_fn=c.xp, skills=c.skills,
+                                min_level=c.min_level, hours_per_unit=r.minutes / 60 / c.units,
+                                per_day=per_day * c.units, cadence=r.cadence, verified=True))
     return out

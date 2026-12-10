@@ -73,6 +73,11 @@ class Resource:
     # Hours of the skill's own training inside hours_per_unit (an engram's memory strands come with any Divination
     # training): paid at the plan's rate where the unit is spent, so only the rest of the price competes with training.
     train_hours: float = 0.0
+    # Recurring resources come in by the real day (a weekly D&D, herb patches): `per_day` units a day on top of
+    # `units`, and `day_cap` = (group, units a day the group shares: herb patches a day, whatever the seed). A level
+    # plan sizes them to the days it lasts (for_window); without a window only `units` counts.
+    per_day: float = 0.0
+    day_cap: tuple[str, float] | None = None
 
     def xp_per_unit(self, level: int, skill: str | None = None) -> float:
         if self.xp_fn:
@@ -100,6 +105,34 @@ class ResourcePool:
 
     def for_skill(self, skill: str) -> list[Resource]:
         return [r for r in self.resources if r.units > 0 and r.applies_to(skill)]
+
+
+def recurring(pool: ResourcePool | None) -> bool:
+    return bool(pool) and any(r.per_day or r.day_cap for r in pool.resources)
+
+
+def for_window(pool: ResourcePool, days: float) -> ResourcePool:
+    """The pool over a plan lasting `days` real days: each recurring resource's `per_day` units added, then each
+    `day_cap` group held to its units a day, given to its members by xp a unit (best first, as plan_level spends)."""
+    from dataclasses import replace
+
+    out: list[Resource] = []
+    groups: dict[str, tuple[float, list[int]]] = {}
+    for r in pool.resources:
+        if not (r.per_day or r.day_cap):
+            out.append(r)
+            continue
+        out.append(replace(r, units=r.units + int(r.per_day * days + 0.5)))
+        if r.day_cap:
+            group, a_day = r.day_cap
+            groups.setdefault(group, (a_day, []))[1].append(len(out) - 1)
+    for a_day, members in groups.values():
+        left = int(a_day * days + 0.5)
+        for i in sorted(members, key=lambda i: -out[i].xp_per_unit(max(out[i].min_level, 1))):
+            take = min(out[i].units, left)
+            out[i] = replace(out[i], units=take)
+            left -= take
+    return ResourcePool(out)
 
 
 def _parse(entry: dict[str, Any]) -> Resource:
@@ -136,6 +169,10 @@ def load_pool(player: PlayerState, extra: list[dict[str, Any]] | None = None) ->
 
     pool += memorial_to_guthix.resources(player)
     pool += hall_of_memories.resources(player)
+    from . import dnd, herb_runs  # by the real day: sized to each level plan's days (for_window)
+
+    pool += herb_runs.resources(player)
+    pool += dnd.resources(player)
     if player.rested_xp:
         pool.append(Resource(name="rested xp", source="Aster (Fort Forinthry Town Hall)", star="small",
                              scale=0.01, units=player.rested_xp, all_at_once=True, cadence="regen",

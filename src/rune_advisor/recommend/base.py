@@ -27,7 +27,7 @@ from ..mechanics.processing import doubts, effective
 # Recipes a gathering band can turn to (Context._recipe_band_run): restoring at the workbench is fed by the band's
 # own excavating, and token boxes by its floors, so the gathering, costed separately, is what limits them.
 FED_BY_GATHERING = {"Archaeologist's workbench", "Daemonheim Rewards"}
-from ..resources import LevelPlan, Resource, ResourcePool, plan_level
+from ..resources import LevelPlan, Resource, ResourcePool, for_window, plan_level, recurring
 from ..sources.wiki import QuestInfo
 from ..xp import level_at_xp, level_cap, xp_at
 from .catalogue import MIN_RATE_SHARE, _recipe_seconds, _usable, bank_mix, catalogue, current, recipe_level
@@ -422,16 +422,45 @@ class Context:
         from .. import basecamp
 
         p = self.player
+        per_day = gathering.PLAY_HOURS_PER_DAY
+        start = self.play_elapsed / per_day
 
-        def run(pool):
+        def run(pool, window: float | None = None):
+            """plan_level; recurring resources (herb patches, D&Ds) sized to the days from this plan's start to
+            `window` (days played since the joint plan began), or left at their stock without one."""
+            if window is not None and recurring(pool):
+                pool = for_window(pool, max(0.0, window - start))
             return plan_level(self.cost, pool, skill, p.xp(skill), p.level(skill), target_xp,
                               p.bonus_xp.get(skill, 0), use_bonus=p.members, urn=urn)
+
+        def settle(attempt):
+            """The window must be the plan's own play (earlier goals' included): more xp coming in over a longer
+            window shortens the plan, so (play / play-a-day) - window falls as the window grows and has one root.
+            Bisect for it, keeping the low end (a window the plan's play covers). Play here is plan_level's (training
+            and resources): gathering a plan's materials comes after (_apply_materials) and isn't in it, so the
+            window is on the short side (conservative: a re-plan per bisection step would cost a whole level plan)."""
+            lo = start
+            plan, extra = attempt(lo)
+            hi = (self.play_elapsed + plan.hours) / per_day
+            for _ in range(self.STATION_PASSES):
+                if hi - lo < 0.05:
+                    break
+                mid = (lo + hi) / 2
+                trial, trial_extra = attempt(mid)
+                if (self.play_elapsed + trial.hours) / per_day >= mid:
+                    lo, plan, extra = mid, trial, trial_extra
+                else:
+                    hi = mid
+            return plan, extra
 
         iaia = basecamp.data()["dream_of_iaia"]
         resource = iaia["stations"].get(skill)
         if (self.resources is None or resource is None or not basecamp.known(p)
                 or not basecamp.station_built(p, skill)):
-            return run(self.resources)
+            if not recurring(self.resources):
+                return run(self.resources)
+            plan, _ = settle(lambda window: (run(self.resources, window), None))
+            return self._recurring_notes(plan)
         name = f"Dream of Iaia {skill} station"
         stored = basecamp._var(p, basecamp.STATION_XP_VAR.format(skill.upper())) or 0
         camp = (self.base_camp or basecamp.ledger(p, self)).copy()
@@ -452,26 +481,10 @@ class Context:
                 source=f"Dream of Iaia ({stored:,} xp stored, {stock / per_xp:,.0f} from the base camp's spare "
                        f"{basecamp.NAMES[resource]}, up to {gatherable / per_xp:,.0f} more from its workers over "
                        f"~{days:.1f} days)")
-            return run(ResourcePool(others + [station])), days
+            return run(ResourcePool(others + [station]), window), days
 
-        # The window must be the plan's own play (earlier goals' included): more gathering shortens the plan, so
-        # (play / play-a-day) - window falls as the window grows and has one root. Bisect for it, keeping the low end
-        # (a window the plan's play covers). Play here is plan_level's (training and resources): gathering a plan's
-        # materials comes after (_apply_materials) and isn't in it, so the window is on the short side (conservative:
-        # a re-plan per bisection step would cost a whole level plan each).
-        per_day = gathering.PLAY_HOURS_PER_DAY
-        lo = self.play_elapsed / per_day
-        plan, days = attempt(lo)
-        hi = (self.play_elapsed + plan.hours) / per_day
-        for _ in range(self.STATION_PASSES):
-            if hi - lo < 0.05:
-                break
-            mid = (lo + hi) / 2
-            trial, trial_days = attempt(mid)
-            if (self.play_elapsed + trial.hours) / per_day >= mid:
-                lo, plan, days = mid, trial, trial_days
-            else:
-                hi = mid
+        plan, days = settle(attempt)
+        self._recurring_notes(plan)
         actions = plan.resources_used.get(name, 0)
         if actions:
             need = max(0.0, actions * per_action - stored) * per_xp
@@ -492,6 +505,16 @@ class Context:
             plan.steps.append(f"the station's {actions:,} actions also drop: " + "; ".join(lines))
             if self.base_camp is not None:
                 self.base_camp.adopt(camp)
+        return plan
+
+    def _recurring_notes(self, plan: LevelPlan) -> LevelPlan:
+        """What a plan's recurring resources bring besides the xp: herb patches' Crux Eqal favour (listed only)."""
+        from .. import herb_runs
+
+        favour = herb_runs.favour(self.player, plan.resources_used)
+        if favour:
+            plan.steps.append(f"the herb patches also earn ~{favour:,.0f} Crux Eqal favour (Garden of Kharid; "
+                              "not counted against its purchases)")
         return plan
 
     def _top_method(self, skill: str) -> dict | None:

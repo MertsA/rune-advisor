@@ -116,9 +116,24 @@ class SeedChoice:
     note: str = ""
 
 
+def patch_xp(player, rec: dict, seeds_a_patch: int, compost: int | None = None, level: int | None = None) -> float:
+    """Farming xp of one herb patch planted with `seeds_a_patch` seeds of `rec` (a gathering.seeds() record): each
+    seed's planting xp and the harvests from Plant Power's lives (MULTI_LIVES plus compost) at the seed's keep chance
+    (at Farming `level`, default the player's)."""
+    from .mechanics.farming import COMPOST_LIVES, DEFAULT_COMPOST, expected_yield
+    from .mechanics.profile import boosts
+
+    if compost is None:
+        compost = COMPOST_LIVES.get(boosts(player).get("compost") or DEFAULT_COMPOST, 0)
+    one = expected_yield(player, rec, level)   # crops a single-seed patch: lives / (1 - keep)
+    lives = rec["harvest_life"] + compost
+    crops = one * (MULTI_LIVES[seeds_a_patch] + compost) / lives if one else 0.0
+    return seeds_a_patch * rec["plant_xp"] + rec["harvest_xp"] * crops
+
+
 def seed_choices(ctx, seeds_a_patch: int) -> list[SeedChoice]:
     """Every herb seed the player can plant and the gatherer fully sources, and the day's herb."""
-    from .mechanics.farming import COMPOST_LIVES, DEFAULT_COMPOST, expected_yield
+    from .mechanics.farming import COMPOST_LIVES, DEFAULT_COMPOST
     from .mechanics.profile import boosts
     from .recommend.gathering import seeds as all_seeds
 
@@ -133,10 +148,7 @@ def seed_choices(ctx, seeds_a_patch: int) -> list[SeedChoice]:
         src = g.complete_source(name) if g is not None else None
         if src is None:
             continue
-        one = expected_yield(p, rec)   # crops a single-seed patch: lives / (1 - keep)
-        lives = rec["harvest_life"] + compost
-        crops = one * (MULTI_LIVES[seeds_a_patch] + compost) / lives if one else 0.0
-        xp = seeds_a_patch * rec["plant_xp"] + rec["harvest_xp"] * crops
+        xp = patch_xp(p, rec, seeds_a_patch, compost)
         out.append(SeedChoice(name, FAVOUR[name][0], src.cost_per_unit, xp))
         if FAVOUR[name][1]:
             daily.append(out[-1])
