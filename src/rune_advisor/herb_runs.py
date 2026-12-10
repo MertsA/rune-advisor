@@ -107,3 +107,35 @@ def favour(player, used: dict[str, int]) -> float:
         seed = name.removeprefix(PREFIX).rsplit(" (", 1)[0]
         out += n * spp * (gk.FAVOUR[seed][0] if seed in gk.FAVOUR else mean)
     return out
+
+
+def seeds_per_kill(source: str) -> dict[str, float]:
+    """Herb seeds (those a herb patch grows) one kill of `source` drops on average, by the drop tables."""
+    from .recommend.base import drop_tables
+
+    recs = _records()
+    out: dict[str, float] = {}
+    for item, chance, qty, _ in drop_tables()["sources"].get(source, []):
+        if item in recs and isinstance(chance, (int, float)):
+            out[item] = out.get(item, 0.0) + chance * (qty or 1)
+    return out
+
+
+def seeds_from_kills(kills: dict[str, float]) -> dict[str, float]:
+    """Herb seeds from so many kills of each monster."""
+    out: dict[str, float] = {}
+    for monster, n in kills.items():
+        for seed, per in seeds_per_kill(monster).items():
+            out[seed] = out.get(seed, 0.0) + n * per
+    return out
+
+
+def seeds_planted(player, used: dict[str, int]) -> dict[str, int]:
+    """Seeds the herb patches a plan used take out of the bank (held kinds only; received seeds never were held)."""
+    spp = seeds_a_patch(player)
+    out: dict[str, int] = {}
+    for name, n in used.items():
+        if name.startswith(PREFIX) and RECEIVED not in name:
+            seed = name.removeprefix(PREFIX).rsplit(" (", 1)[0]
+            out[seed] = out.get(seed, 0) + n * spp
+    return out

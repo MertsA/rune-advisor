@@ -96,3 +96,36 @@ def test_a_level_plan_takes_recurring_xp_over_its_own_days():
     alone = Context(player=p, cost=ctx.cost)
     alone.resources = ResourcePool([])
     assert plan.hours < alone.level_plan("Farming", 95).hours
+
+
+def test_herb_seeds_from_kills_and_seeds_planted():
+    per = herb_runs.seeds_per_kill("Dark beast")
+    assert per["Fellstalk seed"] == pytest.approx(0.0469 * 3, rel=0.01)
+    assert "Bloodweed seed" not in herb_runs.seeds_per_kill("Abyssal demon")   # the Wilderness patch only
+    assert herb_runs.seeds_from_kills({"Dark beast": 100})["Fellstalk seed"] == pytest.approx(100 * per["Fellstalk seed"])
+    p = _player(Farming=99)
+    p.vars = {gk.TIER_VAR: 1}                       # two seeds a patch
+    used = {"Herb patch of Torstol seed (2 a patch)": 5, f"Herb patch of {herb_runs.RECEIVED} (2 a patch)": 9, "lamp": 1}
+    assert herb_runs.seeds_planted(p, used) == {"Torstol seed": 10}
+
+
+def test_a_joint_farming_goal_plants_the_seeds_other_goals_drop(monkeypatch):
+    from rune_advisor.cost import CostModel
+    from rune_advisor.recommend.base import Context
+    from rune_advisor.recommend.joint import joint_plan
+
+    p = _player(Farming=90, Slayer=90)
+    ctx = Context(player=p, cost=CostModel.default())
+    ctx.resources = ResourcePool([])
+    monkeypatch.setattr(Context, "seed_drops", lambda self, skill, hours:
+                        {"Torstol seed": 4.0 * hours} if skill == "Slayer" else {})
+    jp = joint_plan(ctx, [("Farming", 95), ("Slayer", 95)])
+    farming = next(st for st in jp.steps if st.skill == "Farming")
+    slayer = next(st for st in jp.steps if st.skill == "Slayer")
+    assert farming.plan.steps[0].startswith("herb seeds from the other goals' kills")
+    assert any(n.startswith("Herb patch of Torstol seed") for n in farming.plan.resources_used)
+    assert farming.plan.hours < farming.hours_alone
+    # What the patches planted leaves the bank; the rest stays for later goals.
+    planted = sum(n for k, n in farming.plan.resources_used.items() if k.startswith("Herb patch of Torstol"))
+    dropped = int(4.0 * slayer.plan.grind_hours) if jp.steps[0] is slayer else int(4.0 * slayer.hours_alone)
+    assert jp.player.bank.get("Torstol seed", 0) <= dropped - planted

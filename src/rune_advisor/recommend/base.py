@@ -540,6 +540,28 @@ class Context:
         best = max((drop_coins_per_kill(src, set(needs)) for src in top.get("drop_sources") or []), default=(0.0, 0.0))
         return best[0] * kph * hours, int(best[1] * kph * hours)
 
+    def seed_drops(self, skill: str, hours: float) -> dict[str, float]:
+        """Herb seeds `hours` of the skill's training drops: Slayer's from the planned streak's assignments
+        (slayer.kills_per_hour), any other skill's from its top method's kills (as alch_income). Herb runs on them
+        are the Farming goal's (joint plans, herb_runs)."""
+        from .. import herb_runs
+        from ..mechanics import slayer
+
+        if hours <= 0:
+            return {}
+        top = self._top_method(skill)
+        if top is None:
+            return {}
+        if top.get("activity") == slayer.ACTIVITY:
+            kills = {m: k * hours for m, k in slayer.kills_per_hour(self.player).items()}
+        else:
+            kph = kills_per_hour(top, skill, typical_rate(top))
+            sources = top.get("drop_sources") or []
+            if not kph or not sources:
+                return {}
+            kills = {sources[0]: kph * hours}
+        return herb_runs.seeds_from_kills(kills)
+
     def _exquisite_note(self, skill: str) -> str | None:
         """When the player's Crafting is short of the skill's exquisite urn: what reaching it would pay."""
         p = self.player

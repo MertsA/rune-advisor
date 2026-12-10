@@ -4,7 +4,9 @@ Goals are planned one after another on a copy of the player that changes as the 
   * what a goal uses up (bank items, lamps and stars, rested xp, banked bonus xp) is gone for the
     goals after it, so two goals can't both count the same 49k maple logs;
   * xp a goal earns on the side (Slayer xp from killing abyssal demons for pure essence, Ranged xp
-    from charm runs) is added to the player before the next goal, so a later Slayer goal is shorter.
+    from charm runs) is added to the player before the next goal, so a later Slayer goal is shorter;
+  * herb seeds the other goals' kills drop (Slayer assignments) go to a Farming goal's herb runs, whatever the
+    order: herb runs are done alongside the rest (_seeds_for_farming).
 Goals that earn the most side xp for the other goals go first, then the rest in the given order.
 """
 
@@ -13,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 
-from .. import basecamp, kingdom, reputation
+from .. import basecamp, herb_runs, kingdom, reputation
 from ..models import PlayerState, Skill
 from ..resources import LevelPlan, ResourcePool
 from ..xp import MAX_XP, level_at_xp, xp_at
@@ -118,7 +120,10 @@ def _sequence(ctx: Context, goals: list[tuple[str, int]], alone: dict, value_sid
                                        _needs=None, _gatherer=None, _finding_needs=False, _activities=None,
                                        _urn_options={}, _urn_xp={}, kingdom=booked, base_camp=camp,
                                        play_elapsed=elapsed)
+        seeds_note = _seeds_for_farming(ctx, step_ctx, goals, alone, joint, skill) if skill == "Farming" else None
         plan = step_ctx.level_plan(skill, target)
+        if seeds_note:
+            plan.steps.insert(0, seeds_note)
         elapsed += plan.hours
         joint.steps.append(JointStep(skill, target, alone[(skill, target)].hours, plan, credited.get(skill, 0.0)))
         # Apply the goal to the player: the skill reaches its target, side xp lands, things get used up.
@@ -146,8 +151,42 @@ def _sequence(ctx: Context, goals: list[tuple[str, int]], alone: dict, value_sid
         if pool:
             for r in pool.resources:
                 r.units = max(0, r.units - plan.resources_used.get(r.name, 0))
+        _use_items(player, herb_runs.seeds_planted(player, plan.resources_used))
         banked = player.bonus_xp.get(skill, 0)
         if banked:
             player.bonus_xp[skill] = max(0, int(banked - plan.bonus_xp))
     joint.player = player
     return joint
+
+
+def _seeds_for_farming(ctx: Context, step_ctx: Context, goals: list[tuple[str, int]], alone: dict, joint: JointPlan,
+                       skill: str) -> str | None:
+    """Before a Farming goal: the herb seeds every other goal's training drops (its plan here if already made, else
+    its plan alone; Context.seed_drops on the grind hours) go into the bank, and the herb patch resources are made
+    again from what is held. The other goals are played over days the herb runs share, so their order doesn't
+    matter; the patches a day stay capped over the Farming goal's own days (resources.for_window), which is on the
+    short side. Returns the step's note, or None when nothing drops."""
+    done = {(st.skill, st.target): st.plan for st in joint.steps}
+    by_goal: dict[str, float] = {}
+    seeds: dict[str, float] = {}
+    for g in goals:
+        if g[0] == skill:
+            continue
+        plan = done.get(g, alone[g])
+        for seed, n in ctx.seed_drops(g[0], plan.grind_hours).items():
+            seeds[seed] = seeds.get(seed, 0.0) + n
+            by_goal[g[0]] = by_goal.get(g[0], 0.0) + n
+    whole = {seed: int(n) for seed, n in seeds.items() if int(n) > 0}
+    if not whole:
+        return None
+    player = step_ctx.player
+    bank = player.inventories.setdefault("BANK", {})
+    for seed, n in whole.items():
+        bank[seed] = bank.get(seed, 0) + n
+    if step_ctx.resources is not None:
+        keep = [r for r in step_ctx.resources.resources if not r.name.startswith(herb_runs.PREFIX)]
+        step_ctx.resources.resources[:] = keep + herb_runs.resources(player)
+    top = sorted(whole.items(), key=lambda kv: -kv[1])[:4]
+    return (f"herb seeds from the other goals' kills, planted on herb runs alongside them: ~{sum(whole.values()):,} ("
+            + ", ".join(f"{s} ~{n:,.0f}" for s, n in sorted(by_goal.items(), key=lambda kv: -kv[1])) + "; most: "
+            + ", ".join(f"{n:,} {seed}" for seed, n in top) + ")")

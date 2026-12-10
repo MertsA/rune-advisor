@@ -516,3 +516,19 @@ def method_rows(player: PlayerState) -> list[dict]:
             + " (the sim's figures, unchecked: spawns may not keep up)")
     return [row("Slayer", pick.name, 1, None, pick.xp_per_hour, activity=ACTIVITY, whole_skill=True, assumptions=assumptions,
                 **({"over_guide": round(over[0].over_guide, 2)} if over else {}))]
+
+
+def kills_per_hour(player: PlayerState) -> dict[str, float]:
+    """Kills an hour of Slayer of each monster the planned streak fights (`Model.choice`): nine tasks in ten from its
+    master, every tenth from the tenth's, each assignment by its weighting and average amount, overhead included.
+    What the assignments drop comes from these (herb seeds for herb runs: Context.seed_drops)."""
+    pick = model(player).choice()
+    if pick is None:
+        return {}
+    kills: dict[str, float] = {}
+    hours = 0.0
+    for rated, share in ((pick.master, 9), (pick.tenth, 1)):
+        hours += share * rated.task_hours
+        for chance, amount, t in rated.tasks:
+            kills[t.monster] = kills.get(t.monster, 0.0) + share * chance * amount
+    return {m: k / hours for m, k in kills.items()} if hours else {}
