@@ -988,9 +988,16 @@ class Context:
             return
         p = self.player
         methods = self.cost.available_methods(skill, level_at_xp(skill, start_xp))
-        # An ironman gathers whatever a recipe-less method consumes: we can't say how long that takes.
-        if p.ironman and methods and not methods[0].get("recipe") and (
-                methods[0].get("bought_supplies") or any(r["skill"] == skill for r in catalogue())):
+        # An ironman gathers whatever a recipe-less method consumes: we can't say how long that takes. Our own
+        # sims and measured rows say what they consume (a recipe, `consumes`, bought supplies), so only those that
+        # do are flagged; a guide row doesn't say, so a skill with recipes in the catalogue may consume something.
+        # (Until 2026-12-10 every such skill was flagged, floors, assignments and excavation included: most of a
+        # roadmap read as rough.)
+        top = methods[0] if methods else None
+        own = top is not None and top.get("basis") in ("simulated", "measured")
+        if p.ironman and top and not top.get("recipe") and (
+                top.get("bought_supplies") or top.get("consumes")
+                or (not own and any(r["skill"] == skill for r in catalogue()))):
             plan.materials_unmodelled = True
         banded = self._banded_runs(skill, start_xp, grind_xp, p.holdings, p.group)
         steps = [s for s in plan.steps if not s.startswith(f"then train {skill}")]

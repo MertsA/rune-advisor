@@ -5536,3 +5536,17 @@ def test_daemonheim_lore_shares_floors_and_its_xp_counts_toward_dungeoneering():
     trained = xp_for_level(117) - p.xp("Dungeoneering")
     assert rm.xp_credit["Dungeoneering"] == pytest.approx(min(xp, trained) * 100.0 / trained)
     assert rm.hours == pytest.approx(100.0 + 24 * hour - rm.xp_credit["Dungeoneering"])
+
+
+def test_only_methods_that_consume_something_leave_an_ironmans_materials_unmodelled():
+    from rune_advisor.mechanics import row
+    from rune_advisor.models import Skill
+
+    def plan(**extra):
+        p = PlayerState(name="PlayerOne", ironman=True, skills={"Crafting": Skill("Crafting", 90, xp_for_level(90))})
+        method = row("Crafting", "Something crafty", 1, None, 5_000_000.0, **extra)
+        return Context(player=p, cost=CostModel.default(player=p, extra_methods=[method])).level_plan("Crafting", 91)
+
+    assert not plan().materials_unmodelled  # our own sim: it would say what it consumes
+    assert plan(consumes={"Thread": 10.0}).materials_unmodelled
+    assert plan(basis="quoted").materials_unmodelled  # a guide row doesn't say; Crafting has recipes
