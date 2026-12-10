@@ -152,6 +152,18 @@ class Candidate:
         return (self.value if self.score is None else self.score) / (self.cost_hours + OVERHEAD_HOURS)
 
 
+
+def _may_consume(method: dict, skill: str) -> bool:
+    """Whether a recipe-less method may use up something an ironman must gather. Our own sims and measured rows say
+    what they consume (a recipe, `consumes`, bought supplies), so only those that do; a guide row doesn't say, so
+    a skill with recipes in the catalogue may. (Until 2026-12-10 every such skill was flagged, floors, assignments
+    and excavation included: most of a roadmap read as rough.)"""
+    if method.get("recipe"):
+        return False
+    if method.get("bought_supplies") or method.get("consumes"):
+        return True
+    return method.get("basis") not in ("simulated", "measured") and any(r["skill"] == skill for r in catalogue())
+
 @dataclass
 class Context:
     player: PlayerState
@@ -988,16 +1000,8 @@ class Context:
             return
         p = self.player
         methods = self.cost.available_methods(skill, level_at_xp(skill, start_xp))
-        # An ironman gathers whatever a recipe-less method consumes: we can't say how long that takes. Our own
-        # sims and measured rows say what they consume (a recipe, `consumes`, bought supplies), so only those that
-        # do are flagged; a guide row doesn't say, so a skill with recipes in the catalogue may consume something.
-        # (Until 2026-12-10 every such skill was flagged, floors, assignments and excavation included: most of a
-        # roadmap read as rough.)
-        top = methods[0] if methods else None
-        own = top is not None and top.get("basis") in ("simulated", "measured")
-        if p.ironman and top and not top.get("recipe") and (
-                top.get("bought_supplies") or top.get("consumes")
-                or (not own and any(r["skill"] == skill for r in catalogue()))):
+        # An ironman gathers whatever a recipe-less method consumes: we can't say how long that takes.
+        if p.ironman and methods and _may_consume(methods[0], skill):
             plan.materials_unmodelled = True
         banded = self._banded_runs(skill, start_xp, grind_xp, p.holdings, p.group)
         steps = [s for s in plan.steps if not s.startswith(f"then train {skill}")]
@@ -1034,9 +1038,12 @@ class Context:
             for name, n in rest_runs.used.items():
                 plan.items_used[name] = plan.items_used.get(name, 0) + n
         elif rest > 0 and mix.xp:
-            plan.materials_unmodelled = True
-            steps.append(f"then ~{rest:,.0f} more {skill} xp beyond what the bank covers "
-                         f"(~{self.cost.hours_for_xp(skill, int(target_xp - rest), target_xp):.1f}h; materials not modelled)")
+            after = self.cost.available_methods(skill, level_at_xp(skill, start_xp + mix.xp))
+            consumes = not after or _may_consume(after[0], skill)
+            plan.materials_unmodelled |= consumes
+            hours = self.cost.hours_for_xp(skill, int(target_xp - rest), target_xp)
+            steps.append(f"then ~{rest:,.0f} more {skill} xp beyond what the bank covers (~{hours:.1f}h"
+                         + ("; materials not modelled)" if consumes else f" at {after[0]['method']})"))
         # Only skills with no guide method at all here (Summoning) fall back to the cheapest recipe; a guide
         # method without recipe data (Abyss Surge: runes) is faster than any recipe, just not costed.
         no_guide = not self.cost.available_methods(skill, level_at_xp(skill, start_xp + mix.xp))
