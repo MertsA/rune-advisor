@@ -129,3 +129,33 @@ def test_a_joint_farming_goal_plants_the_seeds_other_goals_drop(monkeypatch):
     planted = sum(n for k, n in farming.plan.resources_used.items() if k.startswith("Herb patch of Torstol"))
     dropped = int(4.0 * slayer.plan.grind_hours) if jp.steps[0] is slayer else int(4.0 * slayer.hours_alone)
     assert jp.player.bank.get("Torstol seed", 0) <= dropped - planted
+
+
+def test_plant_power_tiers_bought_with_the_runs_favour():
+    p = _player(Farming=99)
+    p.vars = {gk.TIER_VAR: 1, gk.BALANCE_VAR: 200}     # two seeds a patch; 200 favour held
+    # Torstol: 45 favour a seed, 90 a patch at tier 1. Tier 2 (1,200) after 12 patches (200 + 1,080 >= 1,200).
+    assert herb_runs.tranches(p, {"Torstol seed": 200}) == {("Torstol seed", 1): 100}   # no climb by default
+    parts = herb_runs.tranches(p, {"Torstol seed": 200}, max_tier=3)
+    assert parts[("Torstol seed", 1)] == 12
+    # Tier 2 (4 a patch, 180 favour): 80 left + 180 x 42 >= 7,500 after 42 patches; then tier 3 (7 a patch).
+    assert parts[("Torstol seed", 2)] == 42
+    assert parts[("Torstol seed", 3)] == (200 - 12 * 2 - 42 * 4) // 7
+    assert herb_runs.tranches(p, {"Torstol seed": 200}, max_tier=1) == {("Torstol seed", 1): 100}
+    # Tier 4 (25,000 more) is out of reach of 200 seeds: the climb stops at the tier the seeds pay for.
+    assert herb_runs.tranches(p, {"Torstol seed": 200}, max_tier=4) == parts
+    p.inventories["BANK"] = {"Torstol seed": 200}
+    rs = {r.name: r for r in herb_runs.resources(p, max_tier=3)}
+    assert rs["Herb patch of Torstol seed (4 a patch)"].min_level == 85     # the seed's level beats tier 2's 70
+    assert rs["Herb patch of Torstol seed (4 a patch)"].forced and not rs["Herb patch of Torstol seed (7 a patch)"].forced
+    # Climbing spends the seeds worth least at the top tier for their favour; torstol is kept for the top.
+    mixed = herb_runs.tranches(p, {"Torstol seed": 200, "Guam seed": 2000}, max_tier=3)
+    assert ("Torstol seed", 1) not in mixed and mixed[("Torstol seed", 3)] == 200 // 7
+    p.skills["Farming"] = Skill("Farming", 99, xp_at("Farming", 99))
+    # A plan's patches pay for a tier only with what was planted below it.
+    full = {"Herb patch of Torstol seed (2 a patch)": 12, "Herb patch of Torstol seed (4 a patch)": 42,
+            "Herb patch of Torstol seed (7 a patch)": 1}
+    assert herb_runs.tier_reached(p, full) == 3 and herb_runs.tiers_bought(p, full) == [2, 3]
+    short = dict(full, **{"Herb patch of Torstol seed (2 a patch)": 5})
+    assert herb_runs.tier_reached(p, short) == 1
+    assert herb_runs.favour(p, full) == (12 * 2 + 42 * 4 + 7) * 45

@@ -78,6 +78,9 @@ class Resource:
     # plan sizes them to the days it lasts (for_window); without a window only `units` counts.
     per_day: float = 0.0
     day_cap: tuple[str, float] | None = None
+    # Spent even where it pays less than training: part of a bigger buy that does (herb patches planted for the
+    # favour that buys Plant Power's next tier; the level planner tries with and without, herb_runs).
+    forced: bool = False
 
     def xp_per_unit(self, level: int, skill: str | None = None) -> float:
         if self.xp_fn:
@@ -380,7 +383,7 @@ def plan_level(cost, pool: ResourcePool | None, skill: str, current_xp: int, cur
                 continue
             xp += r.train_hours * grind_rate
             per_hour = xp / r.hours_per_unit if r.hours_per_unit > 0 else math.inf
-            if per_hour > grind_rate:
+            if per_hour > grind_rate or r.forced:
                 options.append((per_hour, r))
         for _, r in sorted(options, key=lambda o: o[0], reverse=True):
             if need <= 0:

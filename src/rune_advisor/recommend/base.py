@@ -323,6 +323,8 @@ class Context:
             return self._constitution_plan(target_xp)
         urn = self._urn(skill, target_xp - p.xp(skill)) if self.urns else None
         plan = self._plan_with_station(skill, target_xp, urn)
+        if skill == "Farming":
+            plan = self._settle_plant_power(skill, target_xp, urn, plan)
         urn_items = dict(plan.items_used)  # urn runes; _apply_materials replaces items_used
         if plan.urn_xp and urn and urn.prereq:
             plan.steps.append(urn.prereq)
@@ -510,14 +512,52 @@ class Context:
         return plan
 
     def _recurring_notes(self, plan: LevelPlan) -> LevelPlan:
-        """What a plan's recurring resources bring besides the xp: herb patches' Crux Eqal favour (listed only)."""
+        """What a plan's recurring resources bring besides the xp: the Plant Power tiers its herb patches buy, and
+        their Crux Eqal favour (what is left is listed, not counted against the Garden of Kharid's other buys)."""
+        from .. import garden_of_kharid as gk
         from .. import herb_runs
 
-        favour = herb_runs.favour(self.player, plan.resources_used)
+        used = plan.resources_used
+        tiers = herb_runs.tiers_bought(self.player, used)
+        spent = sum(gk.PLANT_POWER[t - 1][0] for t in tiers)
+        if tiers:
+            plan.steps.append("buy " + ", ".join(
+                f"Plant Power tier {t} ({gk.PLANT_POWER[t - 1][0]:,} favour, Farming {gk.PLANT_POWER[t - 1][1]})"
+                for t in tiers) + " from Sydekix with the runs' favour as it comes in: the later patches take "
+                + " / ".join(str(gk.SEEDS[t]) for t in tiers) + " seeds")
+        favour = herb_runs.favour(self.player, used)
         if favour:
-            plan.steps.append(f"the herb patches also earn ~{favour:,.0f} Crux Eqal favour (Garden of Kharid; "
-                              "not counted against its purchases)")
+            plan.steps.append(f"the herb patches earn ~{favour:,.0f} Crux Eqal favour"
+                              + (f", {spent:,} of it spent on Plant Power" if spent else "")
+                              + " (Garden of Kharid; the rest not counted against its other purchases)")
         return plan
+
+    def _settle_plant_power(self, skill: str, target_xp: float, urn, plan: LevelPlan) -> LevelPlan:
+        """A Farming plan with herb patches: also planned climbing Plant Power to each tier above the one owned
+        (herb_runs.tranches: the patches below the top tier planted for their favour, forced), keeping the plan
+        with the fewest hours whose patches pay for the tiers they use (herb_runs.tier_reached)."""
+        from .. import garden_of_kharid as gk
+        from .. import herb_runs
+
+        if self.resources is None or not any(r.name.startswith(herb_runs.PREFIX) for r in self.resources.resources):
+            return plan
+        p = self.player
+        pool, best = self.resources, plan
+        others = [r for r in pool.resources if not r.name.startswith(herb_runs.PREFIX)]
+        for top in range(gk.tier(p) + 1, len(gk.PLANT_POWER) + 1):
+            herbs = herb_runs.resources(p, max_tier=top, grind=self.cost.rate(skill, p.level(skill)))
+            if not any(r.forced for r in herbs):
+                continue   # not enough seeds to climb to it
+            self.resources = ResourcePool(others + herbs)
+            try:
+                trial = self._plan_with_station(skill, target_xp, urn)
+            finally:
+                self.resources = pool
+            used = trial.resources_used
+            if herb_runs.tier_reached(p, used) >= max(herb_runs.tiers_bought(p, used), default=0) \
+                    and trial.hours < best.hours:
+                best = trial
+        return best
 
     def _top_method(self, skill: str) -> dict | None:
         """The fastest method at the player's level, with its monsters named: guide rows don't always link
