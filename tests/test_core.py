@@ -1193,6 +1193,39 @@ def test_roadmap_merges_shared_needs():
     assert rm.joint.player.level("Agility") == 99 and p.level("Agility") == 90
 
 
+def test_targets_combine_achievements_and_the_adventure_guide_tier(tmp_path):
+    """The user, 2026-12-09: Adventure Guide tier 11 is every skill at 99 or higher; targets are planned together
+    and tag the guide entries that advance them."""
+    from rune_advisor.config import load_settings
+    from rune_advisor.models import Achievement, Skill
+    from rune_advisor.recommend.base import Candidate
+    from rune_advisor.recommend.guide import guide, target_of
+    from rune_advisor.recommend.roadmap import needs, unknown_targets
+
+    p = PlayerState(name="PlayerOne", ironman=True, skills={
+        "Agility": Skill("Agility", 90, xp_for_level(90)), "Thieving": Skill("Thieving", 99, xp_for_level(99)),
+        "Mining": Skill("Mining", 105, xp_for_level(105))})
+    p.achievements = {"Quest Cape Thing": Achievement("Quest Cape Thing", 10, False, requirements=[
+        {"kind": "skill", "skills": ["MINING"], "totalLevels": 110, "complete": False, "group": 0},
+        {"kind": "varTotal", "currentValue": 0, "totalValue": 1, "complete": False, "group": 0}])}
+    ctx = Context(player=p, cost=CostModel.default(use_wiki=False),
+                  targets=["Adventure Guide tier 11", "Quest Cape Thing"])
+    rm = needs(ctx, ctx.targets)
+    assert rm.skills == {"Agility": 99, "Thieving": 99, "Mining": 110} and rm.achievements == ["Quest Cape Thing"]
+    assert unknown_targets(ctx, ["adventure guide tier 11", "Nope"]) == ["Nope"]
+    target = target_of(ctx)
+    assert target.skills == {"Agility", "Mining"}       # Thieving is already 99
+    cands = {"t": [Candidate("t", "Train Agility", 1, 1, skills={"Agility"}),
+                   Candidate("t", "Train Thieving", 1, 1, skills={"Thieving"}),
+                   Candidate("t", "Quest Cape Thing", 1, 1)]}
+    tagged = [e.headline for e in guide(cands, mood="target", target=target)["t"]]
+    assert sorted(tagged) == ["Quest Cape Thing", "Train Agility"]
+    assert target_of(Context(player=p, cost=ctx.cost)) is None
+    toml = tmp_path / "rune_advisor.toml"
+    toml.write_text('[players.PlayerOne]\ntargets = ["Adventure Guide tier 11"]\n')
+    assert load_settings(toml).player("PlayerOne").targets == ["Adventure Guide tier 11"]
+
+
 def test_herbs_can_be_farmed():
     from rune_advisor.models import Skill
     from rune_advisor.recommend.gathering import Gatherer

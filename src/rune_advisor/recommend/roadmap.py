@@ -145,9 +145,34 @@ def _walk(ctx: Context, rm: Roadmap, name: str, seen: set[str]) -> None:
 MANY_FLAGS = 20
 
 
-def roadmap(ctx: Context, target: str) -> Roadmap:
-    rm = Roadmap(target)
-    _walk(ctx, rm, target, set())
+# Targets that are no achievement: the Adventure Guide's tiers, as the user gave them (2026-12-09: "Tier 11 on the
+# adventure guide is all skills at 99 or higher"). Name -> the level every skill needs.
+TIERS = {"Adventure Guide tier 11": 99}
+
+
+def needs(ctx: Context, targets: str | list[str]) -> Roadmap:
+    """What the targets ask for, unplanned: their unfinished achievements, skill levels, quests and open flags."""
+    targets = [targets] if isinstance(targets, str) else list(targets)
+    rm = Roadmap(" + ".join(targets))
+    seen: set[str] = set()
+    for target in targets:
+        tier = next((lvl for name, lvl in TIERS.items() if name.lower() == target.lower()), None)
+        if tier is not None:
+            for skill in ctx.player.skills:
+                _need_skill(rm, skill, tier)
+        else:
+            _walk(ctx, rm, target, seen)
+    return rm
+
+
+def unknown_targets(ctx: Context, targets: list[str]) -> list[str]:
+    """Targets that are neither a tier nor an achievement the player's export knows."""
+    tiers = {t.lower() for t in TIERS}
+    return [t for t in targets if t.lower() not in tiers and t not in ctx.player.achievements]
+
+
+def roadmap(ctx: Context, targets: str | list[str]) -> Roadmap:
+    rm = needs(ctx, targets)
     p = ctx.player
     goals = [(s, lvl) for s, lvl in sorted(rm.skills.items()) if p.level(s) < lvl]
     rm.skills = dict(goals)

@@ -19,8 +19,20 @@ SHORT_HOURS = 1.0
 COMBAT_LIKE = set(COMBAT_SKILLS) | {"Hitpoints", "Slayer", "Necromancy"}
 # Tracks whose entries are always of one kind.
 TRACK_TAGS = {"gear": {"combat"}, "collection_logs": {"combat"}, "quest_points": {"quest"}, "outfits": {"skilling"}, "free_xp": {"short"}}
-MOODS = ("combat", "skilling", "quest", "short", "afk")
+MOODS = ("combat", "skilling", "quest", "short", "afk", "target")
 AFK_SHARE = 0.75  # an AFK method this fast (of the fastest) makes training the skill an AFK option
+
+
+@dataclass
+class Target:
+    """What the player's targets still need (roadmap.needs): skills below their level, unfinished achievements."""
+    skills: set[str] = field(default_factory=set)
+    achievements: set[str] = field(default_factory=set)
+
+    def advanced_by(self, c: Candidate) -> bool:
+        """The entry trains a skill a target needs, or is (or names) one of its achievements."""
+        return bool(c.skills & self.skills) or c.title in self.achievements or any(
+            a in c.title for a in self.achievements if len(a) > 6)
 
 
 @dataclass
@@ -70,8 +82,11 @@ def afk_skills(ctx) -> set[str]:
 START_EARLY_DAYS = 1.0  # a wait this much longer than the play is worth starting before other goals
 
 
-def tags_of(c: Candidate, afk: set[str] | None = None, halved: set[str] | None = None) -> set[str]:
+def tags_of(c: Candidate, afk: set[str] | None = None, halved: set[str] | None = None,
+            target: Target | None = None) -> set[str]:
     tags = set(TRACK_TAGS.get(c.track, set()))
+    if target is not None and target.advanced_by(c):
+        tags.add("target")  # advances the player's targets (rune_advisor.toml `targets`)
     if afk is not None and c.skills and c.skills <= afk:
         tags.add("afk")
     if halved and c.skills & halved:
@@ -97,10 +112,11 @@ def confidence_of(c: Candidate) -> str:
     return "modelled"
 
 
-def entry(c: Candidate, afk: set[str] | None = None, halved: set[str] | None = None) -> GuideEntry:
+def entry(c: Candidate, afk: set[str] | None = None, halved: set[str] | None = None,
+          target: Target | None = None) -> GuideEntry:
     why = c.why or next((d for d in c.details if d), "")
     return GuideEntry(track=c.track, headline=c.title, hours=c.cost_hours, value=f"{c.value:g} {c.unit}".strip(),
-                      why=why, remaining=list(c.needs), tags=tags_of(c, afk, halved), confidence=confidence_of(c),
+                      why=why, remaining=list(c.needs), tags=tags_of(c, afk, halved, target), confidence=confidence_of(c),
                       unsure=list(c.unknowns), steps=list(c.details),
                       play_hours=c.play_hours if c.play_hours is not None else c.cost_hours,
                       calendar_hours=c.calendar_hours)
@@ -108,16 +124,28 @@ def entry(c: Candidate, afk: set[str] | None = None, halved: set[str] | None = N
 
 def guide(per_track: dict[str, list[Candidate]], mood: str | None = None,
           max_hours: float | None = None, afk: set[str] | None = None,
-          halved: set[str] | None = None) -> dict[str, list[GuideEntry]]:
+          halved: set[str] | None = None, target: Target | None = None) -> dict[str, list[GuideEntry]]:
     """Each track's entries, best first, modelled before mostly guessed; filtered by mood tag and length.
     `afk` (afk_skills) enables the afk tag: every skill the entry trains has a near-best AFK method.
-    `halved` (player.rock_halved_skills) tags entries training the skill the last statue rock came from."""
+    `halved` (player.rock_halved_skills) tags entries training the skill the last statue rock came from; `target`
+    (target_of) tags those advancing the player's targets."""
     out = {}
     for track, cands in per_track.items():
-        entries = [entry(c, afk, halved) for c in rank(cands)]
+        entries = [entry(c, afk, halved, target) for c in rank(cands)]
         entries = [e for e in entries if (mood is None or mood in e.tags)
                    and (max_hours is None or e.hours <= max_hours)]
         # Stable sort: rank order within each confidence level.
         entries.sort(key=lambda e: e.confidence == "mostly guessed")
         out[track] = entries
     return out
+
+
+def target_of(ctx) -> Target | None:
+    """The player's targets as a Target, or None when none are set."""
+    if not getattr(ctx, "targets", None):
+        return None
+    from .roadmap import needs
+
+    rm = needs(ctx, ctx.targets)
+    p = ctx.player
+    return Target({s for s, lvl in rm.skills.items() if p.level(s) < lvl}, set(rm.achievements))

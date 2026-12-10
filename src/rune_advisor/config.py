@@ -153,6 +153,9 @@ class PlayerSettings:
     # A plugin snapshot JSON file to use when the plugin DB has none for this player (an archived
     # export, or one a groupmate sent over).
     snapshot: Path | None = None
+    # What the planner works towards for this player (`radv roadmap` with no target, the guide's "target" tag):
+    # achievement names, or roadmap.TIERS names ("Adventure Guide tier 11": every skill at 99 or higher).
+    targets: list[str] = field(default_factory=list)
 
 
 def _path(value: str, config: Path) -> Path:
@@ -194,6 +197,7 @@ def load_settings(path: Path | None = None, beta: bool = False) -> Settings:
             s.players[name.lower()] = PlayerSettings(
                 members=bool(p["members"]) if "members" in p else None,
                 snapshot=_path(p["snapshot"], path) if "snapshot" in p else None,
+                targets=[str(t) for t in p.get("targets", [])],
             )
     # The [api] table, else the environment: read with or without a settings file (the web planner has none).
     api = raw.get("api", {})

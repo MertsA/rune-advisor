@@ -614,15 +614,21 @@ def joint(player: str, goals: list[str] = typer.Argument(None, help='Goals like 
 
 
 @app.command()
-def roadmap(player: str, target: str = typer.Argument("Completionist Cape", help="Achievement to plan for"),
+def roadmap(player: str, targets: list[str] = typer.Argument(
+                None, help='Achievements (or "Adventure Guide tier 11") to plan for together; default: the '
+                           "player's `targets` in rune_advisor.toml, else the Completionist Cape"),
             verbose: bool = typer.Option(False, "-v", help="Show every activity and skill step"),
             plugin: bool = True, beta: bool = BETA_OPT, plugin_only: bool = PLUGIN_ONLY_OPT,
             snapshot: Path = SNAPSHOT_OPT):
     """Everything left for a big achievement, with shared needs merged: skills planned together,
     quests once, then the remaining activities by cost."""
-    from .recommend.roadmap import roadmap as build
+    from .recommend.roadmap import roadmap as build, unknown_targets
     ctx = _ctx(player, plugin, beta, plugin_only, snapshot)
-    rm = build(ctx, target)
+    targets = list(targets or ctx.targets or ["Completionist Cape"])
+    if missing := unknown_targets(ctx, targets):
+        raise typer.BadParameter(f"not an achievement in the export, nor a tier: {', '.join(missing)}")
+    rm = build(ctx, targets)
+    target = rm.target
     console.print(f"[bold]{target}[/bold] for {ctx.player.name}: {len(rm.achievements)} unfinished achievements, "
                   f"~{rm.hours:,.0f}h ({rm.uncertain_hours:,.0f}h of it rough)")
     console.print(f"  skills ~{rm.skill_hours:,.0f}h, quests ~{rm.quest_hours:,.0f}h, other activities ~{rm.activity_hours:,.0f}h")

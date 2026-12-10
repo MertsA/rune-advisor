@@ -10,7 +10,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Callable
 
-from .recommend.guide import GuideEntry, afk_skills
+from .recommend.guide import GuideEntry, afk_skills, target_of
 from .recommend.guide import guide as make_guide
 from .recommend.tracks import ALL_TRACKS
 
@@ -86,7 +86,7 @@ def guide_sections(ctx, names: list[str] | None = None, mood: str | None = None,
     for n in names:
         per_track[n] = steps.run(n, f"planning {n}", lambda n=n: ALL_TRACKS[n].candidates(ctx))
     return steps.run("ranking", "ranking", lambda: make_guide(per_track, mood, session, afk_skills(ctx),
-                                                                rock_halved_skills(ctx.player)))
+                                                                rock_halved_skills(ctx.player), target_of(ctx)))
 
 
 def next_picks(ctx, hours: float, mood: str | None = None, replan: bool = False, max_replans: int | None = None,
@@ -104,7 +104,7 @@ def next_picks(ctx, hours: float, mood: str | None = None, replan: bool = False,
             _priors(c, steps)
         found = candidates_for_picking(c, ALL_TRACKS, tracks,
                                        step=lambda n, fn: steps.run(n, f"planning {n}", fn))
-        return make_guide(found, mood, hours, afk_skills(c), rock_halved_skills(c.player))
+        return make_guide(found, mood, hours, afk_skills(c), rock_halved_skills(c.player), target_of(c))
 
     return pick_replanned(ctx, build, hours, max_replans) if replan else pick(build(ctx), hours)
 
