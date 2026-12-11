@@ -7,8 +7,8 @@ Strength; enhanced grappling hook"), so this recognises the parts we can check:
 Items the text names ("protean traps", "ectophial") are matched against the wiki's item names
 (`items_named`) so a missing one can be flagged; they're not enforced, because tool-belt and
 storage items aren't in the export. Everything else (unlocks, outfits) is left unchecked.
-"Partial <quest>" only needs the quest started, which we don't track per step, so it's skipped, as
-are clauses marked recommended/optional or "for the high figure".
+"Partial <quest>" (also "<quest> (partial)", "(started)", "(during or after)") needs the quest started: its
+steps aren't tracked, so started counts. Clauses marked recommended/optional or "for the high figure" are skipped.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ _SKILL_LIST_THEN_LEVEL = re.compile(rf"\b({_SKILL}(?:\s*(?:,|and|&)\s*{_SKILL})*
 @dataclass
 class Requirements:
     quests: list[str] = field(default_factory=list)
+    started: list[str] = field(default_factory=list)  # partial quests: started is enough
     skills: dict[str, int] = field(default_factory=dict)
     unparsed: list[str] = field(default_factory=list)
 
@@ -47,10 +48,10 @@ def parse(text: str | None, quest_titles: set[str]) -> Requirements:
             # The game's quest list has a nameless entry: an empty title "matches" every text, and an account
             # that hasn't "done" it lost every method with a requirement (all but one melee and ranged spot).
             continue
-        m = re.search(rf"(?<![\w'])(Partial\s+)?{re.escape(title)}(?![\w'])", rest, re.I)
+        m = re.search(rf"(?<![\w'])(Partial\s+)?{re.escape(title)}(?![\w'])(\s*\((?:partial|started|during or after)\))?",
+                      rest, re.I)
         if m:
-            if not m.group(1):
-                req.quests.append(title)
+            (req.started if m.group(1) or m.group(2) else req.quests).append(title)
             rest = rest[:m.start()] + " " + rest[m.end():]
     for level, skill in _LEVEL_FIRST.findall(rest):
         _add(req, skill, int(level))
@@ -78,6 +79,8 @@ def unmet(text: str | None, player: PlayerState, own_skills: tuple[str, ...] = (
     req = parse(text, set(player.quests))
     missing = [q for q in req.quests if not player.quests[q].done
                and player.quests[q].status != QuestStatus.COMPLETED]
+    missing += [f"{q} (started)" for q in req.started if not player.quests[q].done
+                and player.quests[q].status == QuestStatus.NOT_STARTED]
     missing += [f"{lvl} {s}" for s, lvl in req.skills.items() if s not in own_skills and player.level(s) < lvl]
     return missing
 

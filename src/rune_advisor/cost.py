@@ -260,6 +260,7 @@ def replaced_by_sims(rows: list[dict]) -> tuple[list[dict], list[tuple[str, str,
     # A sim that stands for the whole skill (Slayer: assignments, never a guide's monster of choice).
     whole = {r["skill"]: r["activity"] for r in rows if r.get("whole_skill") and basis(r) == "simulated"}
     kept, replaced = [], []
+    inherit: dict[tuple[str, str], list[str]] = {}  # (skill, activity) -> requirements of the rows it replaced
     for r in rows:
         name = r.get("activity") or r["method"]
         if basis(r) == "quoted" and r["skill"] in whole:
@@ -269,9 +270,34 @@ def replaced_by_sims(rows: list[dict]) -> tuple[list[dict], list[tuple[str, str,
                     for a in by_basis[b].get(skill, ()) if covers(a, name)), None)
         if hit:
             replaced.append((r["skill"], r["method"], hit))
+            if r.get("requirements") and same_activity(hit, name):
+                inherit.setdefault((r["skill"], hit), []).append(r["requirements"])
             continue
         kept.append(r)
+    if inherit:
+        kept = [_with_requirements(r, inherit.get((r["skill"], r.get("activity")))) for r in kept]
     return kept, replaced
+
+
+# Words a guide adds to the name of the activity a sim models without naming another one ("Daeyalt ore" is the
+# sim's "Daeyalt"; "Eternal magic tree" is not its "Magic tree").
+GENERIC_WORDS = frozenset({"ore", "course", "agility", "pickpocketing", "pickpocket", "vein", "deposit", "wisp"})
+
+
+def same_activity(sim_activity: str, guide_method: str) -> bool:
+    """Whether a guide row is the sim's own activity, not a variant of it, so its requirements (the quest that
+    opens a node, a course or an NPC) hold for the sim's rows too."""
+    from .mechanics import _words
+
+    return _words(guide_method) - _words(sim_activity) <= GENERIC_WORDS
+
+
+def _with_requirements(r: dict, texts: list[str] | None) -> dict:
+    """A sim row with the requirements of the guide rows it replaced (replaced_by_sims), where it has none of its
+    own: the sims model the pace, not the access."""
+    if not texts or r.get("requirements") or basis(r) == "quoted":
+        return r
+    return {**r, "requirements": "; ".join(dict.fromkeys(texts))}
 
 
 # Activities a player can't repeat at will (a daily cap, a spawn timer): a guide's rate is the pace while one

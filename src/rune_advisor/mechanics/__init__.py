@@ -78,6 +78,35 @@ def covers(sim_activity: str, guide_method: str) -> bool:
     return bool(sim) and sim <= _words(guide_method)
 
 
+# What opens a simulated node, spot or pickpocket target, by (skill, activity), from the wiki pages of the place
+# (2026-12-10): the sims model the pace, not the access. A row with requirements of its own keeps them; a guide row
+# the sim replaces under the same name lends its own as well (cost.replaced_by_sims).
+_PRIFDDINAS = "Plague's End"  # Prifddinas: "can only be accessed after completing Plague's End"
+_ARC = "Impressing the Locals"  # The Arc: "must have completed the quest Impressing the Locals"
+_MENAPHOS = "Partial The Jack of Spades"  # Menaphos: "requires partial completion of The Jack of Spades"
+ACCESS = {
+    **{("Mining", a): _PRIFDDINAS for a in ("Seren stone", "Prifddinas gem rock", "Crystal-flecked sandstone (Ithell)",
+                                           "Crystal-flecked sandstone (Meilyr)", "Crystal-flecked sandstone (rock)")},
+    ("Mining", "Lava Flow Mine"): "King of the Dwarves",  # Lava Flow Mine page
+    ("Mining", "Lava Flow Mine Geyser"): "King of the Dwarves",
+    ("Mining", "Salty crablet"): _ARC, ("Mining", "Salty crabletine"): _ARC,
+    **{("Fishing", a): _PRIFDDINAS for a in ("Crystal fragment", "Small crystal urchin", "Medium crystal urchin",
+                                            "Large crystal urchin")},
+    ("Fishing", "Karambwan"): "Partial Tai Bwo Wannai Trio",  # Raw karambwan page
+    ("Fishing", "Seerfish (rod)"): _ARC, ("Fishing", "Sillago"): _ARC,  # the Arc's rod and net spots
+    ("Fishing", "Beltfish"): _MENAPHOS,
+    ("Thieving", "Pickpocketing Cave goblin (Dorgesh-Kaan)"): "Death to the Dorgeshuun",  # Dorgesh-Kaan page
+    ("Thieving", "Pickpocketing Waiko islander"): _ARC, ("Thieving", "Pickpocketing Cyclops (Cyclosis)"): _ARC,
+    **{("Thieving", f"Pickpocketing {clan} worker"): _PRIFDDINAS
+       for clan in ("Iorwerth", "Ithell", "Cadarn", "Amlodd", "Trahaearn", "Hefin", "Crwys", "Meilyr")},
+}
+
+
+def with_access(r: dict) -> dict:
+    need = ACCESS.get((r["skill"], r.get("activity")))
+    return {**r, "requirements": need} if need and not r.get("requirements") else r
+
+
 def all_rows(player: PlayerState) -> list[dict]:
     """Every simulated method row for the player."""
     from . import (agility, archaeology, combat, divination, dungeoneering, farming, firemaking, fishing, magic, prayer,
@@ -101,4 +130,4 @@ def all_rows(player: PlayerState) -> list[dict]:
     from .. import consumables
     rows += consumables.boosted_rows(player)
     rows += consumables.combat_rows(player)  # combat spots with a combat potion made for them
-    return rows
+    return [with_access(r) for r in rows]

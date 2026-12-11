@@ -59,9 +59,17 @@ LIMITED_TREES = {"Bloodwood tree": (8, 6, 4)}  # 25% fell chance per log: ~4 log
 NODE_ACHIEVEMENTS = {"Red sandstone (Sophanem)": "Desert Set Tasks - Elite"}
 
 
-def node_open(player: PlayerState, activity: str) -> bool:
+def node_open(player: PlayerState, activity: str, skill: str = "Mining") -> bool:
+    """Whether the player can use the node: its task set done (NODE_ACHIEVEMENTS) and the quests that open its place
+    (mechanics.ACCESS) met."""
+    from . import requirements
+    from .mechanics import ACCESS
+
     name = NODE_ACHIEVEMENTS.get(activity)
-    return name is None or ((got := player.achievements.get(name)) is not None and got.completed)
+    if name is not None and not ((got := player.achievements.get(name)) is not None and got.completed):
+        return False
+    need = ACCESS.get((skill, activity))
+    return not need or not requirements.unmet(need, player)
 
 
 DAILY_NODES = {"Golden Bamboo (tree)": (3, 100), "Alaea crablet": (3, 200)}
@@ -524,11 +532,10 @@ def gather_rate(player: PlayerState, item: str) -> tuple[str, Rate] | None:
     state = (player.holdings_state, player.level("Woodcutting"), player.level("Mining"))
     if state not in cache:
         cache.clear()
-        cache[state] = [("Woodcutting", woodcutting_rates(player)), ("Mining", mining_rates(player))]
+        cache[state] = [(skill, [r for r in rates if node_open(player, r.activity, skill)])
+                        for skill, rates in (("Woodcutting", woodcutting_rates(player)), ("Mining", mining_rates(player)))]
     for skill, rows in cache[state]:
         for r in rows:
-            if not node_open(player, r.activity):
-                continue
             per_hour = r.yields().get(item, 0)
             if per_hour and (best is None or per_hour > best[1].items_per_hour):
                 # One of a rock's items: all its xp is charged to this one (the rest are by-products).

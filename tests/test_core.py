@@ -5583,3 +5583,29 @@ def test_the_sophanem_red_sandstone_rock_waits_for_the_elite_desert_set():
     assert not sim.node_open(p, "Red sandstone (Sophanem)") and sim.node_open(p, "Red sandstone (Oo'glog)")
     p.achievements["Desert Set Tasks - Elite"] = Achievement(name="Desert Set Tasks - Elite", runescore=0, completed=True)
     assert sim.node_open(p, "Red sandstone (Sophanem)")
+
+
+def test_simulated_nodes_carry_the_quests_that_open_their_place():
+    from rune_advisor import requirements, sim
+    from rune_advisor.cost import _load_wiki_rates, custom_row, replaced_by_sims
+    from rune_advisor.mechanics import ACCESS, with_access
+
+    quests = {t: Quest(title=t, status=QuestStatus.NOT_STARTED, quest_points=1)
+              for t in ("Plague's End", "The Jack of Spades", "The Darkness of Hallowvale")}
+    p = PlayerState(name="PlayerOne", members=True, quests=quests)
+    assert requirements.unmet("Partial The Jack of Spades", p) == ["The Jack of Spades (started)"]
+    quests["The Jack of Spades"].status = QuestStatus.STARTED
+    assert requirements.unmet("Partial The Jack of Spades", p) == []
+    assert requirements.unmet("The Darkness of Hallowvale (during or after)", p) == ["The Darkness of Hallowvale (started)"]
+    seren = with_access({"skill": "Mining", "activity": "Seren stone", "requirements": ""})
+    assert requirements.unmet(seren["requirements"], p) == ["Plague's End"]
+    assert not sim.node_open(p, "Seren stone") and sim.node_open(p, "Coal")
+    assert ("Fishing", "Karambwan") in ACCESS
+    # A guide row under the sim's own name lends its requirements; a variant of it ("Eternal magic tree") doesn't.
+    sims = [custom_row({"skill": "Mining", "method": "Daeyalt (simulated)", "activity": "Daeyalt", "xp_per_hour": 1,
+                        "basis": "simulated"}),
+            custom_row({"skill": "Woodcutting", "method": "Magic tree (simulated)", "activity": "Magic tree",
+                        "xp_per_hour": 1, "basis": "simulated"})]
+    kept, _ = replaced_by_sims(_load_wiki_rates(True) + sims)
+    got = {r["activity"]: r["requirements"] for r in kept if r.get("basis") == "simulated"}
+    assert "Darkness of Hallowvale" in got["Daeyalt"] and not got["Magic tree"]
