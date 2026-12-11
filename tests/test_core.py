@@ -5611,6 +5611,26 @@ def test_simulated_nodes_carry_the_quests_that_open_their_place():
     assert "Darkness of Hallowvale" in got["Daeyalt"] and not got["Magic tree"]
 
 
+def test_glowing_fungus_is_an_object_source_of_ashes_where_travel_reaches_it(monkeypatch):
+    from types import SimpleNamespace
+
+    from rune_advisor import object_sources, travel
+
+    p = PlayerState(name="PlayerOne", members=True)
+    monkeypatch.setattr(travel, "visit", lambda kind, player, name=None: None)
+    assert object_sources.options(p, "Ashes") == []  # no route the player has: no option
+    there = SimpleNamespace(seconds=120.0, how="to the Glowing fungus: walk 10 tiles")
+    monkeypatch.setattr(travel, "visit", lambda kind, player, name=None: there if name == "Glowing fungus" else None)
+    monkeypatch.setattr(travel, "bank_trip", lambda kind, player: SimpleNamespace(seconds=270.0))
+    walk = object_sources.options(p, "Ashes")[0]
+    per_hour = 3600 / 1.2
+    assert walk.hours_per_unit * 3600 == pytest.approx(1.2 + 270 / 27 + 120 / per_hour)
+    p.inventories["BANK"] = {"Underworld Grimoire 3": 1}  # banks the ashes as they are picked up
+    grim = object_sources.options(p, "Ashes")[0]
+    assert grim.hours_per_unit * 3600 == pytest.approx(1.2 + 120 / per_hour) and "ASSUMED" in grim.how
+    assert object_sources.options(p, "Bones") == []
+
+
 def test_supply_bound_rate_counts_gathering_what_a_method_uses_up():
     from rune_advisor.models import Skill
 

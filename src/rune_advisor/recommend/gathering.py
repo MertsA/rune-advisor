@@ -705,6 +705,10 @@ class Gatherer:
             options.append(simulated)
         elif (boosted := self._boosted_gather(item)) is not None:
             options.append(boosted)
+        # Scenery picked over and over (object_sources.py): where it is and the way there are the travel table's.
+        from .. import object_sources
+        for o in object_sources.options(p, item):
+            options.append(Source("gather", o.how, o.hours_per_unit, flag=o.flag))
         for gath in gathered():
             if simulated is not None:
                 break
