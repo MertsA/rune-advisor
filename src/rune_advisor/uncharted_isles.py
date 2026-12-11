@@ -7,8 +7,10 @@ A unit is one node for one day: its units (100 logs, 200 salt) at the sim's item
 item. A claimed island holds at most ISLAND_NODES of crablet / bamboo / tortle / wobbegong (the Uncharted Isles
 page), so the nodes share a day cap (`day_cap`): a plan takes the ones paying best. ASSUMED: the player chooses the
 island's nodes, and TRAVEL_MINUTES a day to get there and back, spread over the day's nodes.
-Not modelled: tortles and wobbegongs (no sim), Ancestral energy from dead moai (Divination: its only rate is a
-guide's), augmented tools' Invention xp on the nodes.
+Wobbegong spots (100 a day, the Raw wobbegong page) at the Fishing sim's pace while the spot lasts.
+Not modelled: tortles (no cap: "an unlimited number", so ordinary Hunter training), Ancestral energy from dead moai
+(100 harvests of 53.5 xp a moai a day, 5,350 Divination xp: under two minutes of training at its level 95, not worth
+a resource), augmented tools' Invention xp on the nodes.
 """
 
 from __future__ import annotations
@@ -23,10 +25,32 @@ GROUP = "Uncharted Isles nodes"
 SKILLS = {"Golden Bamboo (tree)": ("Woodcutting", sim.woodcutting_rates), "Alaea crablet": ("Mining", sim.mining_rates)}
 
 
+WOBBEGONGS = 100  # a spot a day (Raw wobbegong page)
+
+
+def _wobbegong(player: PlayerState) -> Resource | None:
+    """A wobbegong spot's day at the Fishing sim's catches an hour (spots moving included, as its rows have them)."""
+    from .mechanics import fishing
+
+    spot = next((s for s in fishing.spot_rates(player) if s["top"]["text"] == "Wobbegong"), None)
+    catch = next(((ph, xp) for item, _, ph, xp in spot["fish"] if item == "Raw wobbegong" and ph > 0), None) if spot else None
+    if catch is None:
+        return None
+    move = fishing.SPOT_LIFETIME_SECONDS / (fishing.SPOT_LIFETIME_SECONDS + fishing.SPOT_MOVE_SECONDS)
+    per_hour, xp = catch[0] * move, catch[1]
+    return Resource(
+        name="Uncharted Isles: Wobbegong (a node's day)",
+        source=f"{WOBBEGONGS} raw wobbegong a day a spot at {per_hour:,.0f}/h (simulated); at most {ISLAND_NODES} nodes "
+               f"on a claimed island, ASSUMED of the player's choosing, {TRAVEL_MINUTES:g} min a day to get there",
+        xp_fixed=WOBBEGONGS * xp, skills={"Fishing"}, hours_per_unit=WOBBEGONGS / per_hour + TRAVEL_MINUTES / 60 / ISLAND_NODES,
+        min_level=spot["top"]["level"], per_day=ISLAND_NODES, day_cap=(GROUP, ISLAND_NODES), cadence="daily",
+        trained=True, verified=True)
+
+
 def resources(player: PlayerState) -> list[Resource]:
     if not player.members:
         return []
-    out = []
+    out = [w] if (w := _wobbegong(player)) else []
     for node, (_nodes, units) in sim.DAILY_NODES.items():
         skill, rates = SKILLS[node]
         r = next((x for x in rates(player) if x.activity == node and x.items_per_hour > 0), None)

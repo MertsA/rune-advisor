@@ -174,6 +174,12 @@ def test_uncharted_isles_nodes_are_a_days_worth_sharing_the_islands_three():
     sized = for_window(ResourcePool(list(nodes.values())), 4).resources
     assert sum(r.units for r in sized) == 12
     assert not uncharted_isles.resources(_player(Woodcutting=50, Mining=50))
+    # Wobbegongs: 100 a spot a day, so a node's day and never a training row.
+    fisher = _player(Fishing=99)
+    wob = {r.name: r for r in uncharted_isles.resources(fisher)}["Uncharted Isles: Wobbegong (a node's day)"]
+    assert wob.xp_fixed == pytest.approx(100 * 682.5, rel=0.1) and wob.skills == {"Fishing"} and wob.min_level == 96
+    from rune_advisor.cost import limited_activity
+    assert limited_activity({"skill": "Fishing", "method": "Wobbegong (wobbegong, simulated)", "activity": "Wobbegong"})
     free = _player(Woodcutting=99)
     free.members = False
     assert not uncharted_isles.resources(free)

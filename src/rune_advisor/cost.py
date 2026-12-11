@@ -309,6 +309,8 @@ LIMITED_ACTIVITIES = {
     "Evil Tree": "a Distraction and Diversion: one tree per spawn",
     # Ancestral energy page: 75 energy a spring, four springs a dead moai, back after 00:00 UTC on a claimed island.
     "Ancestral energy": "a claimed island's dead moai: four springs a day (about 34 minutes)",
+    # Raw wobbegong page: "A wobbegong fishing spot will yield 100 raw wobbegongs before depleting for the day."
+    "Wobbegong": "a claimed island's spot: 100 a day",
     # The Empty Throne Room: "Once 800,000 experience ... has been gained ... players can no longer interact".
     "Senntisten crystals": "800,000 xp in all, once",
 }
