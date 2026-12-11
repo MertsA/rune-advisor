@@ -294,3 +294,8 @@ def test_boons_and_daemonheim_wisps_with_time_worn_memories():
     assert longer > rate and "Ethereal Connection +30 s" in how[0] and "selected at the fountain" in how[1]
     rows = [r for r in divination.method_rows(p) if r["method"].startswith("Daemonheim wisps")]
     assert rows and all(r["side_xp"]["Dungeoneering"] > 0 for r in rows)
+    assert "scroll of gathering not read" in " ".join(how)
+    p.boosts = {"scrolls_read": ["Scroll of gathering"]}  # no achievement test carries it
+    p.__dict__.pop("_traits_read", None)
+    read, _, how = divination.daemonheim_rate(p, 85, "2-tick")
+    assert read == pytest.approx(longer * 1.25) and "scroll of gathering: xp x1.25" in " ".join(how)

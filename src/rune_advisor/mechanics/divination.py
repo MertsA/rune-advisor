@@ -299,7 +299,7 @@ ETHEREAL = "Ethereal Connection"
 def daemonheim_rate(player: PlayerState, level: int, mode: str) -> tuple[float, dict, list[str]] | None:
     """(Divination xp an hour, side xp an hour, assumptions) on solo large Dungeoneering floors, harvesting each wisp
     met to the spring's end and converting at the start room with Time-worn Memories; None below the lowest tier."""
-    from .. import memorial_to_guthix
+    from .. import memorial_to_guthix, traits
     from . import dungeoneering
 
     dg = data().get("daemonheim")
@@ -325,6 +325,7 @@ def daemonheim_rate(player: PlayerState, level: int, mode: str) -> tuple[float, 
     dg_level = player.level("Dungeoneering")
     floor_seconds = minutes * 60 + wisps * seconds + DG_RIFT_WALK_SECONDS
     outfit, what = outfit_bonus(player, "Divination")
+    scroll = traits.GATHERING_XP if traits.has(player, "gathering") else 1.0
     per_hour = 3600 / floor_seconds
     how = [f"{wisps:g} {w['tier'].lower()} wisps a solo large floor ({'yours' if own else 'ASSUMED'}), each harvested "
            f"for its spring's {spring:g} s" + (" (Ethereal Connection +30 s)" if ethereal else "")
@@ -332,10 +333,11 @@ def daemonheim_rate(player: PlayerState, level: int, mode: str) -> tuple[float, 
            f"{dg['convert_ticks']} ticks a memory, with energy while it lasts",
            f"{TIME_WORN}: conversion xp x{mult:g}; " + b.line(TIME_WORN),
            f"the floor itself {minutes:g} min ({'yours' if mine else 'ASSUMED'}), its Dungeoneering xp as side xp",
-           "not counted: the scroll of gathering (x1.25), the ring of kinship's gatherer doubling, other players at "
-           "the springs"] + ([b.line(ETHEREAL)] if b.usable(ETHEREAL) and not ethereal else []) + ([what] if what else [])
+           ("the scroll of gathering: xp x1.25" if scroll > 1 else "the scroll of gathering not read (x1.25 once read)"),
+           "not counted: the ring of kinship's Gatherer class (\"chance of extra resources\", 20-33% by tier, no "
+           "word on how that reaches Divination), other players at the springs"] + ([b.line(ETHEREAL)] if b.usable(ETHEREAL) and not ethereal else []) + ([what] if what else [])
     side = {"Dungeoneering": dungeoneering.floor_xp(dg_level) * per_hour} if dg_level else {}
-    return wisps * xp * per_hour * (1 + outfit), side, how
+    return wisps * xp * per_hour * (1 + outfit) * scroll, side, how
 
 
 def colossi_rate(player: PlayerState, level: int, mode: str) -> tuple[float, dict, dict, list[str]]:

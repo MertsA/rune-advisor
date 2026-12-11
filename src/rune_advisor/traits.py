@@ -52,7 +52,14 @@ SCROLLS = {s.trait: s for s in (
            "2% of restorations use none of their materials"),
     Scroll("Scroll of life", "life", "Farming", 25, 10_000, "a seed back from 10% of patches (5% trees)",
            affects=("Farming", "Herblore", "Cooking")),
+    # Its page states no level; "all gathering activities give 25% more XP within Daemonheim", converting memories
+    # included. The planner's only Daemonheim gathering is the Divination wisps (mechanics/divination.py).
+    Scroll("Scroll of gathering", "gathering", "Divination", 1, 80_000,
+           "+25% xp from gathering in Daemonheim (wisps and memory conversion included)"),
 )}
+# Scrolls "Scrolling with Power" doesn't test: read only if overrides.toml's `scrolls_read` says so.
+NOT_TESTED = frozenset({"gathering"})
+GATHERING_XP = 1.25
 _BY_NAME = {s.name: s for s in SCROLLS.values()}
 
 EFFICIENCY_REFUND = 0.02

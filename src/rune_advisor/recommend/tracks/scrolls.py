@@ -67,6 +67,9 @@ class _Scrolls:
                 cost += short * earn[0]
                 needs.append(f"{short:,} more {TOKENS} ({earn[1]})" if balance is not None
                              else f"{s.tokens:,} {TOKENS} ({earn[1]})")
+            if s.trait in traits.NOT_TESTED:
+                unknowns.append(f"the export can't tell whether the {s.name} is read: if it is, add it to "
+                                "scrolls_read under [players.X.boosts] in overrides.toml")
             if balance is None:
                 unknowns.append(f"your {TOKENS} aren't exported: set currencies = {{ \"{TOKENS}\" = N }} in overrides.toml")
             for skill in dict.fromkeys(("Dungeoneering", s.skill)):
