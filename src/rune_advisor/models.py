@@ -65,6 +65,11 @@ class Achievement:
     group_needs: dict[int, int] = field(default_factory=dict)
 
 
+# Exported inventories that copy another one rather than hold items of their own: WORN_DISPLAY is the cosmetic
+# overrides shown over the equipment, which lists the worn items themselves when no override is set.
+NOT_HELD = frozenset({"WORN_DISPLAY"})
+
+
 @dataclass
 class PlayerState:
     name: str
@@ -152,7 +157,9 @@ class PlayerState:
         cached = self.__dict__.get("_holdings")
         if cached is None or cached[0] != state:
             total: dict[str, int] = {}
-            for items in self.inventories.values():
+            for inv, items in self.inventories.items():
+                if inv in NOT_HELD:
+                    continue
                 for name, count in items.items():
                     total[name] = total.get(name, 0) + count
             cached = self.__dict__["_holdings"] = (state, total)

@@ -526,6 +526,40 @@ def price(item: str):
 
 
 @app.command()
+def networth(player: str, top: int = typer.Option(20, help="How many of the most valuable items to list"),
+             plugin: bool = True, beta: bool = BETA_OPT, plugin_only: bool = PLUGIN_ONLY_OPT,
+             snapshot: Path = SNAPSHOT_OPT):
+    """The character's own inventories at GE prices (untradeables via their best processing chain), by
+    inventory and by item; group storage is shown apart, reward currencies aren't counted."""
+    from .networth import net_worth
+    from .prices import THIN_VOLUME, Prices
+
+    ctx = _ctx(player, plugin, beta, plugin_only, snapshot)
+    prices = Prices()
+    w = net_worth(ctx.player, prices)
+    console.print(f"[bold]{ctx.player.name}: {w.total:,.0f} gp[/bold] at GE prices ({prices.updated})")
+    t = Table(title="By inventory")
+    t.add_column("Inventory")
+    t.add_column("GP", justify="right")
+    for inv, gp in w.by_inventory().items():
+        t.add_row(inv, f"{gp:,.0f}")
+    console.print(t)
+    t = Table(title=f"Top {top} items")
+    for col in ("Item", "Count", "GP", "Priced as"):
+        t.add_column(col)
+    for item, count, gp, v in w.top(top):
+        thin = " [thin]" if v.volume is not None and v.volume < THIN_VOLUME else ""
+        t.add_row(item, f"{count:,}", f"{gp:,.0f}", v.how + thin)
+    console.print(t)
+    if w.group_storage:
+        console.print(f"Group storage (the group's, not counted): {w.group_storage:,.0f} gp")
+    if w.unpriced:
+        names = sorted(w.unpriced, key=lambda i: -w.unpriced[i])
+        console.print(f"[dim]{len(names)} items unpriced (no GE price nor a chain to one): "
+                      + ", ".join(names[:15]) + ("..." if len(names) > 15 else "") + "[/dim]")
+
+
+@app.command()
 def drops(item: str, player: str = typer.Option(None, help="Estimate hours per drop for this player")):
     """Where an item drops (wiki drop tables), most likely first, with monsters' xp per kill and, with
     --player, the expected hours to get one (guide kill rates, else estimated from their gear)."""

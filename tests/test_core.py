@@ -5550,3 +5550,24 @@ def test_only_methods_that_consume_something_leave_an_ironmans_materials_unmodel
     assert not plan().materials_unmodelled  # our own sim: it would say what it consumes
     assert plan(consumes={"Thread": 10.0}).materials_unmodelled
     assert plan(basis="quoted").materials_unmodelled  # a guide row doesn't say; Crafting has recipes
+
+
+def test_net_worth_counts_own_inventories_once_and_keeps_group_storage_apart():
+    from rune_advisor.networth import net_worth
+    from rune_advisor.prices import Prices
+
+    p = PlayerState(name="PlayerOne", inventories={
+        "BANK": {"Exalted essence": 10, "Essence chunk": 2, "Mystery item": 3},
+        "MONEY_POUCH": {"Coins": 1_000},
+        "WORN": {"Pure essence": 1},
+        "WORN_DISPLAY": {"Pure essence": 1},  # a copy of WORN: not held twice
+        "CURRENCIES": {"Slayer points": 500},
+        "GROUP_STORAGE": {"Pure essence": 100},
+    })
+    assert p.holdings["Pure essence"] == 101
+    w = net_worth(p, Prices(prices={"Exalted essence": 285, "Pure essence": 19}))
+    assert w.total == 10 * 285 + 2 * 9 * 285 + 1_000 + 19
+    assert w.by_inventory()["MONEY_POUCH"] == 1_000
+    assert w.group_storage == 100 * 19
+    assert w.unpriced == {"Mystery item": 3}
+    assert w.top(1)[0][0] == "Essence chunk"
