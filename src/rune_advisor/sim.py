@@ -54,6 +54,16 @@ LIMITED_TREES = {"Bloodwood tree": (8, 6, 4)}  # 25% fell chance per log: ~4 log
 # most 3 of crablet/bamboo/tortle/wobbegong, each giving so much a day (a bamboo plant 100 logs, a crablet
 # colony 5 x 40 salt) before "exhausted for today" (reset 00:00 UTC). name -> (nodes, units a day each). The
 # sim's per-hour rate is the pace while a node lasts; the gatherer adds the days, and they're no training row.
+# Nodes a task set opens (the wiki's rock pages): their rows carry `needs_achievement`, and the gatherer skips them
+# until the achievement is done.
+NODE_ACHIEVEMENTS = {"Red sandstone (Sophanem)": "Desert Set Tasks - Elite"}
+
+
+def node_open(player: PlayerState, activity: str) -> bool:
+    name = NODE_ACHIEVEMENTS.get(activity)
+    return name is None or ((got := player.achievements.get(name)) is not None and got.completed)
+
+
 DAILY_NODES = {"Golden Bamboo (tree)": (3, 100), "Alaea crablet": (3, 200)}
 # Trees the wiki calculator lacks, fitted to recorded sessions. Chimera trees (Fenmoor):
 # chop chance 7.3 fits 34/99 swings at 72 and 115/250 at 99 with a crystal hatchet, and predicts 60% at 96 with
@@ -517,6 +527,8 @@ def gather_rate(player: PlayerState, item: str) -> tuple[str, Rate] | None:
         cache[state] = [("Woodcutting", woodcutting_rates(player)), ("Mining", mining_rates(player))]
     for skill, rows in cache[state]:
         for r in rows:
+            if not node_open(player, r.activity):
+                continue
             per_hour = r.yields().get(item, 0)
             if per_hour and (best is None or per_hour > best[1].items_per_hour):
                 # One of a rock's items: all its xp is charged to this one (the rest are by-products).
@@ -559,6 +571,8 @@ def method_rows(player: PlayerState, max_level: int = 120,
                                                           if t.get("name") == r.activity), band)),
                              "level_max": band + SIM_BAND - 1, "xp_per_hour": r.xp_per_hour,
                              "yields": r.yields(), "activity": r.activity, "basis": "simulated", "source": "simulation",
-                             "assumptions": [r.trip] if "assumed" in r.trip else []})
+                             "assumptions": [r.trip] if "assumed" in r.trip else [],
+                             **({"needs_achievement": NODE_ACHIEVEMENTS[r.activity]}
+                                if r.activity in NODE_ACHIEVEMENTS else {})})
     return rows
 

@@ -210,6 +210,8 @@ def custom_row(m: dict) -> dict:
             **({k: m[k] for k in ("base_skill", "base_method") if m.get(k)}),
             # A sim that is the whole skill's training (mechanics/slayer.py): no guide row stands beside it.
             **({"whole_skill": True} if m.get("whole_skill") else {}),
+            # A node a task set opens (the Sophanem red sandstone rock): CostModel.default drops it until it is done.
+            **({"needs_achievement": m["needs_achievement"]} if m.get("needs_achievement") else {}),
             # Consumable-boost twins (consumables.boosted_rows): what the boost uses up per hour, and its label.
             **({"consumes": dict(m["consumes"]), "boost": m.get("boost")} if m.get("consumes") else {}),
             # A combat spot rated past the guide's kill rate (combat.OVER_GUIDE_FLAG): how many times, to flag it.

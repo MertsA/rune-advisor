@@ -5571,3 +5571,15 @@ def test_net_worth_counts_own_inventories_once_and_keeps_group_storage_apart():
     assert w.group_storage == 100 * 19
     assert w.unpriced == {"Mystery item": 3}
     assert w.top(1)[0][0] == "Essence chunk"
+
+
+def test_the_sophanem_red_sandstone_rock_waits_for_the_elite_desert_set():
+    from rune_advisor import sim
+    from rune_advisor.models import Achievement, Skill
+
+    p = PlayerState(name="PlayerOne", members=True, skills={"Mining": Skill("Mining", 90, xp_for_level(90))})
+    rows = [r for r in sim.method_rows(p, max_level=90, skills=("Mining",)) if "Sophanem" in r["method"]]
+    assert rows and all(r["needs_achievement"] == "Desert Set Tasks - Elite" for r in rows)
+    assert not sim.node_open(p, "Red sandstone (Sophanem)") and sim.node_open(p, "Red sandstone (Oo'glog)")
+    p.achievements["Desert Set Tasks - Elite"] = Achievement(name="Desert Set Tasks - Elite", runescore=0, completed=True)
+    assert sim.node_open(p, "Red sandstone (Sophanem)")
