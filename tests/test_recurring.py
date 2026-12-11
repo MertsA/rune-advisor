@@ -129,6 +129,10 @@ def test_a_joint_farming_goal_plants_the_seeds_other_goals_drop(monkeypatch):
     planted = sum(n for k, n in farming.plan.resources_used.items() if k.startswith("Herb patch of Torstol"))
     dropped = int(4.0 * slayer.plan.grind_hours) if jp.steps[0] is slayer else int(4.0 * slayer.hours_alone)
     assert jp.player.bank.get("Torstol seed", 0) <= dropped - planted
+    # The favour the patches earned, less the Plant Power tiers bought with it, is banked for later goals.
+    earned = herb_runs.favour(p, farming.plan.resources_used)
+    spent = sum(gk.PLANT_POWER[t - 1][0] for t in herb_runs.tiers_bought(p, farming.plan.resources_used))
+    assert earned > 0 and jp.player.vars[gk.BALANCE_VAR] == min(gk.CAP, int(earned - spent))
 
 
 def test_herb_runs_go_on_over_the_other_goals_days():

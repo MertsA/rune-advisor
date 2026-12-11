@@ -536,7 +536,7 @@ class Context:
 
     def _recurring_notes(self, plan: LevelPlan) -> LevelPlan:
         """What a plan's recurring resources bring besides the xp: the Plant Power tiers its herb patches buy, and
-        their Crux Eqal favour (what is left is listed, not counted against the Garden of Kharid's other buys)."""
+        their Crux Eqal favour (a joint plan banks what is left for later goals: joint._bank_favour)."""
         from .. import garden_of_kharid as gk
         from .. import herb_runs
 
@@ -552,7 +552,7 @@ class Context:
         if favour:
             plan.steps.append(f"the herb patches earn ~{favour:,.0f} Crux Eqal favour"
                               + (f", {spent:,} of it spent on Plant Power" if spent else "")
-                              + " (Garden of Kharid; the rest not counted against its other purchases)")
+                              + " (Garden of Kharid)")
         return plan
 
     def _settle_plant_power(self, skill: str, target_xp: float, urn, plan: LevelPlan) -> LevelPlan:

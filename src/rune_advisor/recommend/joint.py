@@ -152,6 +152,7 @@ def _sequence(ctx: Context, goals: list[tuple[str, int]], alone: dict, value_sid
             for r in pool.resources:
                 r.units = max(0, r.units - plan.resources_used.get(r.name, 0))
         _use_items(player, herb_runs.seeds_planted(player, plan.resources_used))
+        _bank_favour(player, plan)
         banked = player.bonus_xp.get(skill, 0)
         if banked:
             player.bonus_xp[skill] = max(0, int(banked - plan.bonus_xp))
@@ -195,3 +196,23 @@ def _seeds_for_farming(ctx: Context, step_ctx: Context, goals: list[tuple[str, i
     return (f"herb seeds from the other goals' kills, planted on herb runs alongside them: ~{sum(whole.values()):,} ("
             + ", ".join(f"{s} ~{n:,.0f}" for s, n in sorted(by_goal.items(), key=lambda kv: -kv[1])) + "; most: "
             + ", ".join(f"{n:,} {seed}" for seed, n in top) + ")")
+
+
+def _bank_favour(player: PlayerState, plan: LevelPlan) -> None:
+    """The Plant Power tiers a goal's herb patches bought and the Crux Eqal favour left over go on the player, so a
+    later goal (the Garden of Kharid's other unlocks) starts from them."""
+    from .. import garden_of_kharid as gk
+
+    used = plan.resources_used
+    favour = herb_runs.favour(player, used)
+    if not favour:
+        return
+    tiers = herb_runs.tiers_bought(player, used)
+    spent = sum(gk.PLANT_POWER[t - 1][0] for t in tiers)
+    vars_ = dict(player.vars)
+    if tiers:
+        vars_[gk.TIER_VAR] = max(int(vars_.get(gk.TIER_VAR) or 0), max(tiers))
+    balance = int(vars_.get(gk.BALANCE_VAR) or 0)
+    vars_[gk.BALANCE_VAR] = min(gk.CAP, balance + max(0, int(favour - spent)))
+    player.vars = vars_
+
