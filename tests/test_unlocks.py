@@ -315,6 +315,30 @@ def test_a_vampyre_is_only_harmed_by_blisterwood_or_the_sunspear():
     assert combat.fitted_dps(_player(bank={"Noxious scythe": 1}, Attack=90, Strength=90), "melee", vyre) == 0
 
 
+
+def test_a_turoth_is_only_harmed_by_leaf_bladed_weapons_and_broad_ammunition():
+    from rune_advisor.gear import Loadout, _item
+    from rune_advisor.mechanics import combat
+
+    turoth = {"life_points": 4200, "armour": 850, "defence_level": 50, "susceptible_to": ["leaf-bladed"]}
+    assert combat.target_bonus(Loadout("melee", {"2h weapon": _item("Sunspear (melee)")}), turoth)[0] == 0
+    assert combat.target_bonus(Loadout("melee", {"2h weapon": _item("Leaf-bladed spear")}), turoth)[0] == 1
+    p = _player(bank={"Sunspear (melee)": 1, "Leaf-bladed spear": 1}, Attack=90, Strength=90, Slayer=55)
+    assert combat.fitted_loadout(p, "melee", turoth).slots["2h weapon"].name == "Leaf-bladed spear"
+    assert combat.harming_weapon(turoth, "melee") is not None
+    assert combat.harming_weapon({"life_points": 1}, "melee") is None
+
+
+def test_seedicide_pays_twice_the_planting_xp_of_the_seeds_a_kill_drops_that_the_player_can_plant():
+    from rune_advisor.mechanics import seedicide
+
+    assert seedicide.monster_of("Seedicide: killing tortoises (Tree Gnome Stronghold)") == "Tortoise"
+    assert seedicide.monster_of("Seedicide: Turoth") == "Turoth"
+    below, at = seedicide.xp_per_kill("Turoth", 73), seedicide.xp_per_kill("Turoth", 74)
+    spores = next(n for s, n, lvl, xp in seedicide._seed_drops("Turoth") if s == "Morchella mushroom spore")
+    assert at - below == pytest.approx(2 * spores * 160.0)  # 3 spores 10/128 of kills, 160 xp to plant one
+    assert 74 in seedicide.breakpoints("Turoth", 55)
+
 def test_a_slayer_helmet_counts_on_assignment_from_the_stand_or_the_head():
     from rune_advisor.mechanics import combat
     from rune_advisor.models import PlayerState

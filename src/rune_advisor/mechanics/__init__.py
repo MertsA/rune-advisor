@@ -81,7 +81,7 @@ def covers(sim_activity: str, guide_method: str) -> bool:
 def all_rows(player: PlayerState) -> list[dict]:
     """Every simulated method row for the player."""
     from . import (agility, archaeology, combat, divination, dungeoneering, farming, firemaking, fishing, magic, prayer,
-                   rituals, slayer, smithing, thieving)
+                   rituals, seedicide, slayer, smithing, thieving)
     from .. import sim
 
     from . import item_xp
@@ -90,7 +90,7 @@ def all_rows(player: PlayerState) -> list[dict]:
 
     rows = sim.method_rows(player)
     for module in (fishing, thieving, magic, smithing, rituals, farming, archaeology, combat, dungeoneering, slayer,
-                   agility, firemaking, divination):
+                   agility, firemaking, divination, seedicide):
         rows += module.method_rows(player)
     rows += prayer.cremation_rows(player, rows)  # Prayer from the Sunspear's kills, at the combat sim's kill rate
     # Invention twins of every method the player can run in augmented gear: the sims' rows plus the guides' rows

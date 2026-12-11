@@ -141,11 +141,27 @@ DEMON_BLADES = {"Silverlight": (1.25, 0.25), "Silverlight (dyed)": (1.25, 0.25),
 DEMON_TAG = "demon slayer"
 # Targets only some weapons can harm at all (the user: vampyres are "only susceptible to" blisterwood, not weaker
 # to it): the tag, and what a striking weapon's name must hold. Any other weapon deals nothing.
-ONLY_HARMED_BY = {"blisterwood": ("blisterwood", "sunspear", "ivandis flail")}
+# Turoths and kurasks (the Turoth page): leaf-bladed melee weapons, broad arrows and bolts, royal and ascension bolts;
+# Magic only through Slayer Dart (no spell choice here: magic deals nothing) and Necromancy not at all.
+ONLY_HARMED_BY = {"blisterwood": ("blisterwood", "sunspear", "ivandis flail"),
+                  "leaf-bladed": ("leaf-bladed", "broad arrow", "broad-tipped bolts", "royal bolts", "ascension bolts")}
 
 
 def can_harm(name: str, tag: str) -> bool:
     return any(k in name.lower() for k in ONLY_HARMED_BY[tag])
+
+
+def harming_weapon(m: dict, style: str) -> str | None:
+    """For a target only some weapons can harm: the highest-tier weapon of the style that can (what a guide's player
+    fights it with), else None (any weapon will do, or none of the style can)."""
+    from ..gear import _item, equipment
+
+    tags = [t for t in (m.get("susceptible_to") or ()) if t in ONLY_HARMED_BY]
+    if not tags:
+        return None
+    fits = [i for n in equipment()["items"] if any(can_harm(n, t) for t in tags)
+            and (i := _item(n)) is not None and i.cls == style and "weapon" in i.slot]
+    return max(fits, key=lambda i: (i.tier, i.damage)).name if fits else None
 
 
 # Havensilver weapons (greatsword, halberd, longswords, bolts, at any upgrade) against sanguine creatures, from the
