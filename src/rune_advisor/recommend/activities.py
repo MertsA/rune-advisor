@@ -44,6 +44,16 @@ class Rate:
     needs: dict[str, int] = field(default_factory=dict)  # levels the source still wants (drops.level_needs): costed
 
 
+# Monsters only one weapon or a mechanic kills, at the pace their page states for its method (the generic estimate
+# assumes the player's best style and gear): monster -> (kills an hour, combat skill, how). Chompy birds: an ogre bow
+# or ogre composite bow with ogre or brutal arrows, ogre bellows and swamp toads; "around 350-450 chompy bird kills
+# per hour" (the Chompy Massacre page), the middle taken. The arrows used up aren't costed.
+STATED_KILL_RATES = {
+    "Chompy bird": (400.0, "Ranged", "the Chompy Massacre page's method (350-450 an hour; an ogre bow, bellowed "
+                                     "toads)"),
+}
+
+
 class Activities:
     def __init__(self, ctx: Context):
         self.ctx = ctx
@@ -83,6 +93,11 @@ class Activities:
         return rates[source]
 
     def _estimated(self, source: str) -> Rate | None:
+        if (stated := STATED_KILL_RATES.get(source)) is not None:
+            per_hour, skill, how = stated
+            xp = (tables()["monsters"].get(source) or {}).get("xp") or 0.0
+            return Rate(source, per_hour, how, {skill: xp * per_hour} if xp else {},
+                        needs=level_needs(self.ctx.player, source))
         if est := estimated_kills_per_hour(self.ctx.player, source, self.ctx.combat_style, levels=False):
             return Rate(source, est[0], "estimated kill rate", {est[1]: est[2]},
                         needs=level_needs(self.ctx.player, source))

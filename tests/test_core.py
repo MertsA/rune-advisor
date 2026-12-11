@@ -5626,3 +5626,14 @@ def test_supply_bound_rate_counts_gathering_what_a_method_uses_up():
     recipe = {"method": "y", "recipe": {"variants": [{"xp": 10.0, "materials": [["Pure essence", 2]]}]}}
     rate2, _ = ctx.supply_bound(recipe, 10_000)  # 1,000 actions an hour, 2,000 essence
     assert rate2 == pytest.approx(10_000 / (1 + 2000 * ctx.gatherer.net_cost(src)))
+
+
+def test_chompy_birds_go_at_their_pages_stated_pace_with_ranged_xp():
+    from rune_advisor.recommend.activities import STATED_KILL_RATES
+
+    p = PlayerState(name="PlayerOne", members=True, ironman=True)
+    ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
+    r = ctx.activities.rate("Chompy bird")
+    assert r.per_hour == STATED_KILL_RATES["Chompy bird"][0]
+    assert set(r.xp_per_hour) == {"Ranged"} and "Chompy Massacre" in r.how
+    assert ctx.activities.source_in("Kill chompy birds.").source == "Chompy bird"
