@@ -244,3 +244,18 @@ def seeds_planted(player, used: dict[str, int]) -> dict[str, int]:
         if parsed and RECEIVED not in name:
             out[parsed[0]] = out.get(parsed[0], 0) + n * parsed[1]
     return out
+
+
+def herbs_harvested(player, used: dict[str, int]) -> dict[str, float]:
+    """Grimy herbs the herb patches a plan used yield (held seed kinds; the received seeds' kinds are unknown): Herblore
+    supply for later goals of a joint plan."""
+    records = _records()
+    out: dict[str, float] = {}
+    for name, n in used.items():
+        parsed = _parse(name)
+        if not parsed or RECEIVED in name or (rec := records.get(parsed[0])) is None or not rec.get("crops"):
+            continue
+        herb = rec["crops"][0]
+        out[herb] = out.get(herb, 0.0) + n * gk.patch_crops(player, rec, parsed[1])
+    return out
+

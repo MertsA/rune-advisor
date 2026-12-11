@@ -6,7 +6,8 @@ Goals are planned one after another on a copy of the player that changes as the 
   * xp a goal earns on the side (Slayer xp from killing abyssal demons for pure essence, Ranged xp
     from charm runs) is added to the player before the next goal, so a later Slayer goal is shorter;
   * herb seeds the other goals' kills drop (Slayer assignments) go to a Farming goal's herb runs, whatever the
-    order: herb runs are done alongside the rest (_seeds_for_farming).
+    order: herb runs are done alongside the rest (_seeds_for_farming); the herbs they yield and the favour they
+    earn go to the bank and the balance for later goals.
 Goals that earn the most side xp for the other goals go first, then the rest in the given order.
 """
 
@@ -151,8 +152,15 @@ def _sequence(ctx: Context, goals: list[tuple[str, int]], alone: dict, value_sid
         if pool:
             for r in pool.resources:
                 r.units = max(0, r.units - plan.resources_used.get(r.name, 0))
+        herbs = herb_runs.herbs_harvested(player, plan.resources_used)
         _use_items(player, herb_runs.seeds_planted(player, plan.resources_used))
         _bank_favour(player, plan)
+        if herbs:  # the patches' herbs: Herblore supply for later goals
+            bank = player.inventories.setdefault("BANK", {})
+            for herb, n in herbs.items():
+                bank[herb] = bank.get(herb, 0) + int(n)
+            plan.steps.append("the herb patches yield ~" + ", ".join(f"{n:,.0f} {h}" for h, n in herbs.items())
+                              + " (banked for later goals)")
         banked = player.bonus_xp.get(skill, 0)
         if banked:
             player.bonus_xp[skill] = max(0, int(banked - plan.bonus_xp))

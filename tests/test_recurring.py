@@ -133,6 +133,9 @@ def test_a_joint_farming_goal_plants_the_seeds_other_goals_drop(monkeypatch):
     earned = herb_runs.favour(p, farming.plan.resources_used)
     spent = sum(gk.PLANT_POWER[t - 1][0] for t in herb_runs.tiers_bought(p, farming.plan.resources_used))
     assert earned > 0 and jp.player.vars[gk.BALANCE_VAR] == min(gk.CAP, int(earned - spent))
+    # And the herbs they yield.
+    herbs = herb_runs.herbs_harvested(p, farming.plan.resources_used)
+    assert herbs["Grimy torstol"] > planted and jp.player.bank.get("Grimy torstol", 0) >= int(herbs["Grimy torstol"])
 
 
 def test_herb_runs_go_on_over_the_other_goals_days():

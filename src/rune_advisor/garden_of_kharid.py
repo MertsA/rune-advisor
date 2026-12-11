@@ -123,12 +123,20 @@ def patch_xp(player, rec: dict, seeds_a_patch: int, compost: int | None = None, 
     from .mechanics.farming import COMPOST_LIVES, DEFAULT_COMPOST, expected_yield
     from .mechanics.profile import boosts
 
+    return seeds_a_patch * rec["plant_xp"] + rec["harvest_xp"] * patch_crops(player, rec, seeds_a_patch, compost, level)
+
+
+def patch_crops(player, rec: dict, seeds_a_patch: int, compost: int | None = None, level: int | None = None) -> float:
+    """Herbs one patch planted with `seeds_a_patch` seeds of `rec` yields: a single-seed patch's crops scaled by Plant
+    Power's lives (MULTI_LIVES plus compost) over the seed's own."""
+    from .mechanics.farming import COMPOST_LIVES, DEFAULT_COMPOST, expected_yield
+    from .mechanics.profile import boosts
+
     if compost is None:
         compost = COMPOST_LIVES.get(boosts(player).get("compost") or DEFAULT_COMPOST, 0)
     one = expected_yield(player, rec, level)   # crops a single-seed patch: lives / (1 - keep)
     lives = rec["harvest_life"] + compost
-    crops = one * (MULTI_LIVES[seeds_a_patch] + compost) / lives if one else 0.0
-    return seeds_a_patch * rec["plant_xp"] + rec["harvest_xp"] * crops
+    return one * (MULTI_LIVES[seeds_a_patch] + compost) / lives if one else 0.0
 
 
 def seed_choices(ctx, seeds_a_patch: int) -> list[SeedChoice]:
