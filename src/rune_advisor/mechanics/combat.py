@@ -39,9 +39,10 @@ from functools import cache
 
 from ..models import PlayerState
 from . import data, row
+from .damage import BASE_CRIT_CHANCE, CRIT_DAMAGE, VOID_HELMS, additive_boost, base_ad, boosting, crit_chance
 
 GCD_SECONDS = 1.8
-CRIT_CHANCE = 0.10
+CRIT_CHANCE = BASE_CRIT_CHANCE
 DEFAULT_OVERHEAD_SECONDS = 6.0  # assumption: respawn/next target per kill
 MAX_KILLS_PER_HOUR = 300  # single-target spots
 # The gear a guide's rate is assumed to use when backing out its overhead: weapon tier = the guide's level
@@ -65,18 +66,15 @@ def level_term(level: float) -> float:
 
 def ability_damage(level: int, two_h: float | None = None, main: float | None = None, off: float | None = None,
                    bonus: float = 0.0) -> float:
-    """Ability damage from the style level, weapon tiers (2h, or main + off-hand) and the style bonus."""
-    f = level_term(level)
-    if two_h:
-        return math.floor(2.5 * f) + math.floor(1.25 * f) + math.floor(14.4 * two_h + 1.5 * bonus)
-    # No main hand (unarmed, or only an off-hand): the level term with a tier-0 main hand.
-    mh = math.floor(2.5 * f) + math.floor(9.6 * (main or 0) + bonus)
-    oh = math.floor(0.5 * (math.floor(2.5 * f) + math.floor(9.6 * off + bonus))) if off else 0
-    return mh + oh
+    """Ability damage from the style level, weapon tiers (2h, or main + off-hand) and the style bonus: damage.base_ad
+    (rs-rotations' rounding, which its tests pin; ours floored the level term's parts and was a point or two low)."""
+    return base_ad(level, two_h, main, off, bonus)
 
 
 def crit_bonus(level: int) -> float:
-    return 0.10 + 0.40 * (min(level, 90) - 1) / 89
+    """A critical strike's extra damage by combat level (Critical strike page): 10% below 20, +5% each 10 levels
+    from 20, 50% from 90. (Until 2026-12-10 a straight line from 10% at 1 to 50% at 90.)"""
+    return 0.10 if level < 20 else min(CRIT_DAMAGE, 0.15 + 0.05 * ((level - 20) // 10))
 
 
 # A monster's specific weakness (its infobox: "arrows", "slash", "fire"...) and the style that can use it. The
@@ -535,14 +533,14 @@ def relic_options(player: PlayerState) -> tuple[frozenset, ...]:
 
 def dps(ad: float, acc: float, level: int, monster: dict, style: str, ability_level: int | None = None,
         form: str = "2h", conduit: bool = True, relics: tuple[frozenset, ...] = NO_RELICS,
-        hit_bonus: float = 0.0, attack: str | None = None) -> float:
+        hit_bonus: float = 0.0, attack: str | None = None, crit: float = CRIT_CHANCE) -> float:
     """Damage a second: one 100% hit's worth (ability damage x hit chance x crits) times what the style's
     Revolution bar makes of it against a target this tough (rotation.rate, percent per tick). `ability_level` is
     the level that unlocks the style's abilities (Attack for melee) where it differs from the damage level;
     `relics` the relic power combinations to choose from (the best for this target counts)."""
     from . import rotation
 
-    hit = ad * hit_chance(acc, monster, style, hit_bonus, attack) * (1 + CRIT_CHANCE * crit_bonus(level))
+    hit = ad * hit_chance(acc, monster, style, hit_bonus, attack) * (1 + crit * crit_bonus(level))
     if hit <= 0:
         return 0.0
     toughness = 100 * (monster.get("life_points") or REFERENCE["life_points"]) / hit
@@ -554,9 +552,12 @@ def loadout_dps(player: PlayerState, loadout, monster: dict | None = None, buff:
     ad, acc = loadout_stats(player, loadout, buff)
     damage, accuracy, hit = target_bonus(loadout, monster, player)
     form, conduit = weapon_form(loadout)
-    return dps(ad * damage * buff.damage, acc * accuracy * buff.accuracy, player.level(DAMAGE_SKILL[loadout.style]), monster or REFERENCE,
-               loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit, relic_options(player), hit,
-               weapon_attack(loadout)) + ad * buff.poison * POISON_HITS_PER_SECOND
+    # The gear's crit chance and additive boosts (damage.py, ported from rs-rotations).
+    boosted = ad * (1 + additive_boost(loadout))
+    return dps(boosted * damage * buff.damage, acc * accuracy * buff.accuracy, player.level(DAMAGE_SKILL[loadout.style]),
+               monster or REFERENCE, loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit,
+               relic_options(player), hit, weapon_attack(loadout), crit_chance(loadout)) \
+        + ad * buff.poison * POISON_HITS_PER_SECOND
 
 
 def weapon_attack(loadout) -> str:
@@ -594,13 +595,19 @@ def fitted_loadout(player: PlayerState, style: str, monster: dict | None, extra=
 
     out = best_loadout(player, style)
     tags = (monster or {}).get("susceptible_to") or ()
-    if not tags and not (monster or {}).get("weakness"):
-        return out
     usable = [i for i in [*owned_equipment(player), *extra] if i.cls in (style, "hybrid", "all", "none")
               and all(player.level(s) >= lvl for s, lvl in i.reqs.items())]
+    # Items whose worth is a crit chance or a damage boost (damage.py), not the bonus best_loadout ranks by: each
+    # tried in its slot, a set (void knight) all together.
+    boosters = [i for i in usable if boosting(i.name)]
+    void = tuple(i for i in boosters if "void knight" in i.name.lower()
+                 and ("helm" not in i.name.lower() or i.name.lower().endswith(VOID_HELMS.get(style, "-"))))
+    sets = [(i,) for i in boosters if i not in void] + ([void] if void else [])
+    if not tags and not (monster or {}).get("weakness") and not sets:
+        return out
     fits = [i for i in usable if (b := item_bonus(i.name)) and b[0] in tags]
-    sets = [(i,) for i in fits] + [(a, b) for a in fits for b in fits
-                                   if a.slot == "main hand weapon" and b.slot == "off-hand weapon"]
+    sets += [(i,) for i in fits] + [(a, b) for a in fits for b in fits
+                                    if a.slot == "main hand weapon" and b.slot == "off-hand weapon"]
     # A monster weak to one kind of weapon (arrows, slash): the best owned of that kind may beat a stronger other.
     for kind in [w for w in (monster or {}).get("weakness") or () if WEAKNESS_STYLE.get(w) == style]:
         of_kind = [i for i in usable if i.cls == style and i.attack == kind]

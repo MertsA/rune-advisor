@@ -11,6 +11,7 @@ This content is not endorsed by or affiliated with Jagex.
 | The planner, the export API, scripts, tests, the site's code | everything not listed below | GPL-3.0-or-later, see `LICENSE` |
 | Game data: tables built from the RuneScape Wiki, hand-written tables, and quest and achievement definitions read from the game client | `src/rune_advisor/data/`, a separate repository included as a git submodule, and data packages built from it | not GPL: see `NOTICE.md` there (CC BY-NC-SA 3.0; the game definitions are Jagex's) |
 | The in-game plugins | `plugins/` | GPL-3.0-or-later here; Jagex's terms on the Plugin Hub, see `plugins/LICENSE.md` |
+| Hit damage code ported from weirdgloop/rs-rotations (ability damage, critical strikes, damage boosts) | `src/rune_advisor/mechanics/damage.py` | MIT, kept with its notice in `src/rune_advisor/mechanics/LICENSE.rs-rotations`; the combined work is GPL-3.0-or-later |
 
 Copyright (C) 2026 the Rune Advisor authors (see the git history).
 
