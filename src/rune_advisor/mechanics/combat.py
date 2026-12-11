@@ -39,7 +39,7 @@ from functools import cache
 
 from ..models import PlayerState
 from . import data, row
-from .damage import BASE_CRIT_CHANCE, CRIT_DAMAGE, VOID_HELMS, additive_boost, base_ad, boosting, crit_chance
+from .damage import BASE_CRIT_CHANCE, CRIT_DAMAGE, VOID_HELMS, additive_boost, base_ad, boosting, crit_chance, perk_multiplier
 
 GCD_SECONDS = 1.8
 CRIT_CHANCE = BASE_CRIT_CHANCE
@@ -552,12 +552,26 @@ def loadout_dps(player: PlayerState, loadout, monster: dict | None = None, buff:
     ad, acc = loadout_stats(player, loadout, buff)
     damage, accuracy, hit = target_bonus(loadout, monster, player)
     form, conduit = weapon_form(loadout)
-    # The gear's crit chance and additive boosts (damage.py, ported from rs-rotations).
-    boosted = ad * (1 + additive_boost(loadout))
+    # The gear's crit chance and additive boosts and the style's perks (damage.py, ported from rs-rotations).
+    perks = style_perks(player, loadout.style)
+    eq, eruptive, biting = perks.get("Equilibrium", 0), perks.get("Eruptive", 0), perks.get("Biting", 0)
+    boosted = ad * perk_multiplier(eruptive, eq) * (1 + additive_boost(loadout))
     return dps(boosted * damage * buff.damage, acc * accuracy * buff.accuracy, player.level(DAMAGE_SKILL[loadout.style]),
                monster or REFERENCE, loadout.style, player.level(ACCURACY_SKILL[loadout.style]), form, conduit,
-               relic_options(player), hit, weapon_attack(loadout), crit_chance(loadout)) \
+               relic_options(player), hit, weapon_attack(loadout), crit_chance(loadout, eq, biting)) \
         + ad * buff.poison * POISON_HITS_PER_SECOND
+
+
+# Combat perks the damage counts (damage.py): the export carries no perks, so they come from overrides.toml,
+# `perks = { melee = ["Biting 4", "Eruptive 2"], ranged = [...] }` under [players.X.boosts], by style. Precise and
+# Aftershock want each ability's min and max hit, which the rotation's averages don't keep: not counted.
+COMBAT_PERKS = ("Equilibrium", "Eruptive", "Biting")
+
+
+def style_perks(player: PlayerState, style: str) -> dict[str, int]:
+    from .profile import perks
+
+    return {k: v for k, v in perks(player, style).items() if k in COMBAT_PERKS}
 
 
 def weapon_attack(loadout) -> str:

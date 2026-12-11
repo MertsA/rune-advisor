@@ -68,8 +68,12 @@ def base_ad(level: int, two_h: float | None = None, main: float | None = None, o
         if off:
             tier = math.floor(0.5 * off) if defender else off
             ad += math.floor(0.5 * math.floor(lv + 9.6 * tier + bonus))
-    buff = 1 + 0.005 * eruptive + (0.06 + 0.02 * equilibrium if equilibrium else 0)
-    return math.floor(ad * buff)
+    return math.floor(ad * perk_multiplier(eruptive, equilibrium))
+
+
+def perk_multiplier(eruptive: int = 0, equilibrium: int = 0) -> float:
+    """What Eruptive and Equilibrium do to ability damage (base_ad's buff, for an AD worked out without them)."""
+    return 1 + 0.005 * eruptive + (0.06 + 0.02 * equilibrium if equilibrium else 0)
 
 
 def _worn(loadout) -> list[str]:

@@ -66,3 +66,22 @@ def test_a_void_helm_boosts_its_style_only_with_the_rest_of_the_set():
 def test_crit_damage_steps_with_combat_level():
     assert combat.crit_bonus(1) == 0.10 and combat.crit_bonus(20) == pytest.approx(0.15)
     assert combat.crit_bonus(89) == pytest.approx(0.45) and combat.crit_bonus(90) == 0.50 == combat.crit_bonus(120)
+
+
+def test_style_perks_from_overrides_reach_the_damage():
+    """Perks aren't exported: [players.X.boosts] perks by style. Biting adds crit chance, Equilibrium trades crits for
+    ability damage, Eruptive adds ability damage; a pickaxe's perks don't touch combat."""
+    from rune_advisor.models import PlayerState, Skill
+    from rune_advisor.xp import xp_for_level
+
+    p = PlayerState(name="PlayerOne", members=True,
+                    skills={s: Skill(s, 99, xp_for_level(99)) for s in ("Attack", "Strength", "Defence", "Constitution")})
+    p.inventories["BANK"] = {"Abyssal whip": 1}
+    loadout = combat.fitted_loadout(p, "melee", None)
+    plain = combat.loadout_dps(p, loadout)
+    p.boosts = {"perks": {"pickaxe": ["Honed 6"], "melee": ["Biting 4"]}}
+    assert combat.style_perks(p, "melee") == {"Biting": 4} and combat.style_perks(p, "ranged") == {}
+    assert combat.loadout_dps(p, loadout) > plain
+    p.boosts = {"perks": {"melee": ["Eruptive 4"]}}
+    assert combat.loadout_dps(p, loadout) == pytest.approx(plain * 1.02, rel=0.02)
+    assert damage.perk_multiplier(0, 4) == pytest.approx(1.14)
