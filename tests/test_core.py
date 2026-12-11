@@ -5609,3 +5609,20 @@ def test_simulated_nodes_carry_the_quests_that_open_their_place():
     kept, _ = replaced_by_sims(_load_wiki_rates(True) + sims)
     got = {r["activity"]: r["requirements"] for r in kept if r.get("basis") == "simulated"}
     assert "Darkness of Hallowvale" in got["Daeyalt"] and not got["Magic tree"]
+
+
+def test_supply_bound_rate_counts_gathering_what_a_method_uses_up():
+    from rune_advisor.models import Skill
+
+    p = PlayerState(name="PlayerOne", members=True, ironman=True,
+                    skills={"Mining": Skill("Mining", 90, xp_for_level(90))})
+    ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
+    assert ctx.supply_bound({"method": "nothing used"}, 100_000) is None
+    row = {"method": "x", "consumes": {"Pure essence": 1000.0, "Mystery item": 5.0}}
+    rate, note = ctx.supply_bound(row, 100_000)
+    src = ctx.gatherer.complete_source("Pure essence")
+    assert rate == pytest.approx(100_000 / (1 + 1000 * ctx.gatherer.net_cost(src)))
+    assert "no source for Mystery item" in note
+    recipe = {"method": "y", "recipe": {"variants": [{"xp": 10.0, "materials": [["Pure essence", 2]]}]}}
+    rate2, _ = ctx.supply_bound(recipe, 10_000)  # 1,000 actions an hour, 2,000 essence
+    assert rate2 == pytest.approx(10_000 / (1 + 2000 * ctx.gatherer.net_cost(src)))

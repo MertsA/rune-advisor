@@ -592,6 +592,31 @@ class Context:
             top = {**top, "drop_sources": [n for n in named if " (" not in n] or named}
         return top
 
+    def supply_bound(self, row: dict, xp_per_hour: float) -> tuple[float, str] | None:
+        """The row's xp an hour once gathering what it uses up is counted (an ironman's view of a quoted rate that
+        assumes free supplies; ironman-gap-map 1.16): xp/h / (1 + gathering hours an hour of the method). Inputs from
+        the recipe's first variant with xp (per action) or `consumes` (per hour), each at the gatherer's net cost.
+        None when the row uses nothing up; an input with no source is named and left out."""
+        per_hour: dict[str, float] = {}
+        variants = [v for v in (row.get("recipe") or {}).get("variants") or [] if v.get("xp")]
+        if variants:
+            actions = xp_per_hour / variants[0]["xp"]
+            for name, qty in variants[0]["materials"]:
+                per_hour[name] = per_hour.get(name, 0.0) + qty * actions
+        for name, n in (row.get("consumes") or {}).items():
+            per_hour[name] = per_hour.get(name, 0.0) + n
+        if not per_hour or xp_per_hour <= 0:
+            return None
+        hours, missing = 0.0, []
+        for name, n in per_hour.items():
+            src = self.gatherer.complete_source(name)
+            if src is None:
+                missing.append(name)
+            else:
+                hours += n * self.gatherer.net_cost(src)
+        note = f"{hours:.2f}h gathering an hour of it" + (f"; no source for {', '.join(missing)}" if missing else "")
+        return xp_per_hour / (1 + hours), note
+
     def alch_income(self, skill: str, hours: float) -> tuple[float, int]:
         """(gp, casts) from High Level Alchemy on what `hours` of the skill's top method drops (kills only):
         items worth at least MIN_ALCH_GP each that no plan needs, plus coin drops (no cast)."""

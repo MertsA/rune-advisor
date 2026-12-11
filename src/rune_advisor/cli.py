@@ -434,7 +434,8 @@ def rates(level: int = typer.Option(None, help="Show rates at this level instead
         cost, levels = CostModel.default(load_settings().xp_rates, members=not f2p), {}
     t = Table(title="xp rates (method rows: simulated = mechanics, quoted = training guide; guess = hand-written; "
                     "override = rune_advisor.toml)")
-    for col in ("Skill", "Level", "XP/h", "Basis", "Method"):
+    bound = bool(player) and ctx.player.ironman  # an ironman gathers what a method uses up
+    for col in ("Skill", "Level", "XP/h", "Basis", "Method") + (("Supply-bound XP/h",) if bound else ()):
         t.add_column(col)
     for skill in sorted(cost.rate_source):
         lvl = level or (levels[skill].level if skill in levels else 99)
@@ -443,7 +444,13 @@ def rates(level: int = typer.Option(None, help="Show rates at this level instead
         how = cost.band_basis.get((skill, band), src) if src == "wiki" and band is not None else src
         if player and (flag := ctx.over_guide_rows(skill, lvl, lvl + 1)):
             how += f", x{flag[0]['over_guide']:.2f} the guide"
-        t.add_row(skill, str(lvl), f"{cost.rate(skill, lvl):,.0f}", how, cost.method(skill, lvl) or "")
+        cells = [skill, str(lvl), f"{cost.rate(skill, lvl):,.0f}", how, cost.method(skill, lvl) or ""]
+        if bound:
+            name = cost.method(skill, lvl)
+            row = next((m for m in cost.available_methods(skill, lvl) if m["method"] == name), None)
+            sb = ctx.supply_bound(row, cost.rate(skill, lvl)) if row else None
+            cells.append(f"{sb[0]:,.0f} ({sb[1]})" if sb else "")
+        t.add_row(*cells)
     console.print(t)
     if cost.replaced:
         console.print(f"[dim]{len(cost.replaced)} guide rows replaced by simulations "
