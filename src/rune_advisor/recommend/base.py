@@ -198,6 +198,9 @@ class Context:
     base_camp: object | None = None
     # Play hours earlier goals of a sequence took (joint plans): passive supplies kept bringing things in meanwhile.
     play_elapsed: float = 0.0
+    # Days of the other goals' play a Farming goal's herb runs go on alongside (joint._seeds_for_farming): the patches
+    # grow whatever is being trained, so their window is the plan's own days plus these.
+    herb_days: float = 0.0
     # Builds the cost model for another version of the player (a what-if with a scroll read: tracks/scrolls.py), whose
     # simulated rows (Archaeology's restoring loop, forging) depend on it. None: the cost model is reused.
     build_cost: Callable | None = field(default=None, repr=False)
@@ -445,7 +448,15 @@ class Context:
             """plan_level; recurring resources (herb patches, D&Ds) sized to the days from this plan's start to
             `window` (days played since the joint plan began), or left at their stock without one."""
             if window is not None and recurring(pool):
-                pool = for_window(pool, max(0.0, window - start))
+                days = max(0.0, window - start)
+                if self.herb_days:
+                    from .. import herb_runs
+                    herbs = [r for r in pool.resources if r.name.startswith(herb_runs.PREFIX)]
+                    rest = [r for r in pool.resources if not r.name.startswith(herb_runs.PREFIX)]
+                    pool = ResourcePool(for_window(ResourcePool(rest), days).resources
+                                        + for_window(ResourcePool(herbs), days + self.herb_days).resources)
+                else:
+                    pool = for_window(pool, days)
             return plan_level(self.cost, pool, skill, p.xp(skill), p.level(skill), target_xp,
                               p.bonus_xp.get(skill, 0), use_bonus=p.members, urn=urn)
 

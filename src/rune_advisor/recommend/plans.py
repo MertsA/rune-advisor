@@ -323,7 +323,7 @@ def planning_state(ctx: Context) -> tuple | None:
     p = ctx.player
     mates = tuple((name, id(held), len(held), sum(held.values())) for name, held in (p.group or {}).items())
     return (id(p), sum(s.xp for s in p.skills.values()), p.holdings_state, mates, id(ctx.resources), id(ctx.cost),
-            ctx.urns, ctx.side_options, ctx.play_elapsed, tuple(sorted(ctx.wanted.items())),
+            ctx.urns, ctx.side_options, ctx.play_elapsed, ctx.herb_days, tuple(sorted(ctx.wanted.items())),
             frozenset(getattr(p, "assumed_traits", ()) or ()), gathering.COINS_PER_HOUR, gathering.PLAY_HOURS_PER_DAY)
 
 

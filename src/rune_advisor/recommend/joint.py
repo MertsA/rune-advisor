@@ -164,18 +164,23 @@ def _seeds_for_farming(ctx: Context, step_ctx: Context, goals: list[tuple[str, i
     """Before a Farming goal: the herb seeds every other goal's training drops (its plan here if already made, else
     its plan alone; Context.seed_drops on the grind hours) go into the bank, and the herb patch resources are made
     again from what is held. The other goals are played over days the herb runs share, so their order doesn't
-    matter; the patches a day stay capped over the Farming goal's own days (resources.for_window), which is on the
-    short side. Returns the step's note, or None when nothing drops."""
+    matter; the patches a day are capped over the Farming goal's own days plus the other goals' (Context.herb_days:
+    their plans here if made, else alone, at the play a day). Returns the step's note, or None when nothing drops."""
+    from .gathering import PLAY_HOURS_PER_DAY
+
     done = {(st.skill, st.target): st.plan for st in joint.steps}
     by_goal: dict[str, float] = {}
     seeds: dict[str, float] = {}
+    other_hours = 0.0
     for g in goals:
         if g[0] == skill:
             continue
         plan = done.get(g, alone[g])
+        other_hours += plan.hours
         for seed, n in ctx.seed_drops(g[0], plan.grind_hours).items():
             seeds[seed] = seeds.get(seed, 0.0) + n
             by_goal[g[0]] = by_goal.get(g[0], 0.0) + n
+    step_ctx.herb_days = other_hours / PLAY_HOURS_PER_DAY
     whole = {seed: int(n) for seed, n in seeds.items() if int(n) > 0}
     if not whole:
         return None

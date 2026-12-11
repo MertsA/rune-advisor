@@ -131,6 +131,21 @@ def test_a_joint_farming_goal_plants_the_seeds_other_goals_drop(monkeypatch):
     assert jp.player.bank.get("Torstol seed", 0) <= dropped - planted
 
 
+def test_herb_runs_go_on_over_the_other_goals_days():
+    """Context.herb_days (a joint plan's other goals, in days) widens only the herb patches' window: a player with
+    more seeds than the Farming plan's own days can plant gets a shorter plan with the extra days."""
+    from rune_advisor.cost import CostModel
+    from rune_advisor.recommend.base import Context
+    p = _player(Farming=90)
+    p.inventories["BANK"] = {"Torstol seed": 5_000}
+    ctx = Context(player=p, cost=CostModel.default())
+    ctx.resources = ResourcePool(herb_runs.resources(p))
+    own = ctx.level_plan("Farming", 95)
+    wide = Context(player=p, cost=ctx.cost, resources=ctx.resources, herb_days=20.0).level_plan("Farming", 95)
+    seeds = lambda plan: sum(herb_runs.seeds_planted(p, plan.resources_used).values())
+    assert seeds(wide) > seeds(own) and wide.hours < own.hours - 1
+
+
 def test_plant_power_tiers_bought_with_the_runs_favour():
     p = _player(Farming=99)
     p.vars = {gk.TIER_VAR: 1, gk.BALANCE_VAR: 200}     # two seeds a patch; 200 favour held
