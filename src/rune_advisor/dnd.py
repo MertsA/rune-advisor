@@ -1,9 +1,7 @@
-"""What one extra completion of a Distraction & Diversion gives this player: the rewards a D&D reset token buys
-(data/dnd_resets.json carries the token rules and the lists; the per-D&D figures below come from the wiki's D&D
-pages, read 2026-11-11, and are cited inline). A `Reward` is xp in named skills, "choice" xp the player puts in a
-skill of their own pick (Troll Invasion's book, penguin points, effigies), items, and the minutes it takes; the
-tracks value it (tracks/dnd_tokens.py). Nothing here is read from game vars: the TOKEN_DD_* vars all read 0 on an
-account holding tokens, so the bank count is the stock.
+"""What one completion of a Distraction & Diversion gives this player (data/dnd_resets.json lists the D&Ds by
+reset period; the per-D&D figures below come from the wiki's D&D pages, read 2026-11-11, and are cited inline). A
+`Reward` is xp in named skills, "choice" xp the player puts in a skill of their own pick (Troll Invasion's book,
+penguin points, effigies), items, and the minutes it takes; tracks/dnds.py values it.
 """
 
 from __future__ import annotations
@@ -95,7 +93,7 @@ def _step(table: list[tuple[int, float]], level: int) -> float:
 CHINCHOMPA_XP_PER_POINT = [(1, 15.0), (13, 25.0), (26, 30.0), (39, 31.25), (52, 25.0), (65, 320 / 15), (78, 400 / 18), (91, 450 / 21)]
 CHINCHOMPA_POINTS = 1500
 CHINCHOMPA_LAMP_XP_PER_POINT = 5.0
-CHINCHOMPA_GAMES = 2  # two games a day; a reset is taken to give both again (assumption)
+CHINCHOMPA_GAMES = 2  # two games a day
 
 # The Pit: success xp at Het's Oasis, the best course, averaged over the six games (wiki table), times the
 # gamble's expected 7/6. A 99 Agility player wearing the cape gets a few hundred xp instead.
@@ -236,17 +234,17 @@ def rewards(p: PlayerState) -> list[Reward]:
                       xp={"Hunter": CHINCHOMPA_GAMES * CHINCHOMPA_POINTS * (per_point + CHINCHOMPA_LAMP_XP_PER_POINT)},
                       notes=["moth xp plus the 5 xp a point of Nyriki's Hunter lamp"],
                       assumptions=[f"a full {CHINCHOMPA_POINTS:,}-point game catching the best moth your level allows",
-                                   f"a reset gives both daily games ({CHINCHOMPA_GAMES})"],
+                                   f"both daily games played ({CHINCHOMPA_GAMES})"],
                       blocked=[] if hunter >= CHINCHOMPA_HUNTER else [f"Hunter {CHINCHOMPA_HUNTER}"]))
     cape = any(c in p.holdings for c in ("Agility cape", "Agility cape (t)", "Max cape", "Completionist cape"))
     pit_xp = PIT_CAPE_XP if cape and lvl("Agility") >= 99 else PIT_XP
     out.append(Reward("The Pit", "daily", minutes=4, xp={"Agility": pit_xp},
-                      notes=["a daily token grants the event at the next talent scout (Het's Oasis pays most)"],
+                      notes=["Het's Oasis pays most"],
                       assumptions=["the best course's average game, gamble taken (expected 7/6)"]
                       + (["Agility cape: free attempts pay a few hundred xp"] if pit_xp == PIT_CAPE_XP else [])))
     out.append(Reward("Sinkholes", "daily", minutes=15 * SINKHOLE_GAMES, xp={"Dungeoneering": SINKHOLE_GAMES * sinkhole_xp(lvl("Dungeoneering"))},
                       players=2, notes=["rounds start at half past the hour and need 2-5 players; Group Ironman accounts can't take part"],
-                      assumptions=["an average placing among five players, all three objectives met", f"a reset gives both daily rounds ({SINKHOLE_GAMES})"]))
+                      assumptions=["an average placing among five players, all three objectives met", f"both daily rounds played ({SINKHOLE_GAMES})"]))
 
     # weekly
     skill = tears_skill(p)
@@ -349,7 +347,7 @@ def resources(p: PlayerState) -> list[Resource]:
     reset's minutes (a plan for one skill gets the other skills' xp as a by-product it doesn't count); "choice" xp is
     one resource for its skills, the minutes shared by its units. Left out: blocked rewards, rounds needing other
     players on a Group Ironman (they can't take part), choices that come with xp elsewhere or give up urn xp
-    (effigies: dnd_tokens values those), and rewards with no xp."""
+    (effigies: the dnds track values those), and rewards with no xp."""
     out: list[Resource] = []
     for r in rewards(p):
         if r.blocked or (r.players > 1 and p.group_ironman):

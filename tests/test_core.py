@@ -4043,19 +4043,10 @@ def test_boss_sim_rate_and_darts_track():
     assert any("Core Problem" in r for r in drop_value(Ctx()).get("Corporeal Beast", (0, []))[1])
 
 
-def test_dnd_reset_tokens():
-    from datetime import date
-
+def test_dnd_rewards():
     from rune_advisor import dnd
     from rune_advisor.models import Skill
-    from rune_advisor.recommend.tracks.dnd_tokens import DndTokensTrack, Valued, periods, schedule
     from rune_advisor.xp import lamp_xp
-
-    today, removal = date(2026, 11, 11), date(2026, 11, 23)  # a Wednesday; the tokens' removal date
-    assert len(periods("daily", today, removal)) == 12
-    assert [label for _, label in periods("weekly", today, removal)] == ["this week", "week of 18 Nov"]
-    assert [label for _, label in periods("monthly", today, removal)] == ["this month"]
-    assert len(periods("monthly", date(2026, 10, 15), removal)) == 2
 
     assert dnd.troll_invasion_xp(99) == 77_624  # the wiki's formula: 8 x (L^2 - 2L + 100)
     assert dnd.sinkhole_xp(100) == pytest.approx((52033 + 59466 + 70853 + 92916) / 5)
@@ -4063,7 +4054,7 @@ def test_dnd_reset_tokens():
               "Ranged": 90, "Thieving": 103, "Firemaking": 100, "Farming": 105, "Construction": 99, "Fishing": 99,
               "Invention": 71, "Smithing": 99, "Crafting": 101, "Runecraft": 95}
     p = PlayerState(name="X", skills={s: Skill(name=s, level=l, xp=xp_for_level(l)) for s, l in levels.items()},
-                    inventories={"BANK": {"Distraction & Diversion reset token (weekly)": 3, "Hooded Quest Cape": 1}})
+                    inventories={"BANK": {"Hooded Quest Cape": 1}})
     by_name = {r.dnd: r for r in dnd.rewards(p)}
     assert by_name["Big Chinchompa"].xp["Hunter"] == pytest.approx(2 * 1500 * (450 / 21 + 5))
     assert by_name["Wisps of the Grove"].xp == {"Hunter": lamp_xp(93, "medium"), "Farming": lamp_xp(105, "medium")}
@@ -4072,21 +4063,6 @@ def test_dnd_reset_tokens():
     assert by_name["Herby Werby"].xp["Herblore"] == pytest.approx(100 * 889.2 + lamp_xp(100, "small"))
     assert by_name["God Statues"].xp["Construction"] == pytest.approx(5 * lamp_xp(99, "large"))
     assert by_name["Giant Oyster"].xp["Fishing"] == pytest.approx(30 * 6966)
-
-    # Scheduling: one reset per D&D per period, best net first, a D&D that costs more time than it saves never.
-    good = Valued(dnd.Reward("A", "weekly", minutes=30), hours=2.0, lines=[])
-    ok = Valued(dnd.Reward("B", "weekly", minutes=30), hours=1.0, lines=[])
-    bad = Valued(dnd.Reward("C", "weekly", minutes=60), hours=0.5, lines=[])
-    s = schedule("weekly", 5, [good, ok, bad], today, removal)
-    assert [(x.valued.reward.dnd, x.period) for x in s.slots] == [("A", "this week"), ("A", "week of 18 Nov"), ("B", "this week"), ("B", "week of 18 Nov")]
-    assert s.unused == 1 and not s.spare
-
-    ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
-    cands = DndTokensTrack.candidates(ctx, today)
-    assert cands and all(c.track == "dnd_tokens" for c in cands)
-    assert len(cands) == 1 and "this week" in cands[0].title and any(d.startswith("hold ") for d in cands[0].details)
-    assert all("Distraction & Diversion reset token (weekly)" in c.title for c in cands)
-    assert DndTokensTrack.candidates(Context(player=PlayerState(name="Y"), cost=CostModel.default(use_wiki=False)), today) == []
 
 
 def test_gizmo_odds_match_wiki_calculator():
@@ -5300,7 +5276,7 @@ def test_an_unmodelled_area_task_is_guessed_by_its_tier():
 
 def test_recurring_dnds_are_offered_only_when_they_pay(monkeypatch):
     from rune_advisor.dnd import Reward
-    from rune_advisor.recommend.tracks import ALL_TRACKS, dnd_tokens
+    from rune_advisor.recommend.tracks import ALL_TRACKS, dnds
 
     good = Reward("Penguin Hide and Seek", "weekly", 20, xp={"Slayer": 1000.0})
     slow = Reward("Slow One", "daily", 120, xp={"Slayer": 1000.0})
@@ -5308,27 +5284,27 @@ def test_recurring_dnds_are_offered_only_when_they_pay(monkeypatch):
 
     class FakeValuer:
         def __init__(self, ctx): pass
-        def value(self, r): return dnd_tokens.Valued(r, 1.0, ["1,000 Slayer xp"])
+        def value(self, r): return dnds.Valued(r, 1.0, ["1,000 Slayer xp"])
 
     class Ctx:
         class player:
             members = True
 
-    monkeypatch.setattr(dnd_tokens, "Valuer", FakeValuer)
-    monkeypatch.setattr(dnd_tokens, "rewards", lambda p: [good, slow, gated])
+    monkeypatch.setattr(dnds, "Valuer", FakeValuer)
+    monkeypatch.setattr(dnds, "rewards", lambda p: [good, slow, gated])
     cands = ALL_TRACKS["dnds"].candidates(Ctx())
     assert [c.title for c in cands] == ["Do Penguin Hide and Seek (weekly)"]
     assert cands[0].cost_hours == pytest.approx(0.33) and cands[0].value == 1.0
     # The significant ones are listed even when the sums say no (the user: Skeletal Horror is worth it).
     horror = Reward("Skeletal Horror", "weekly", 120, xp={"Slayer": 1000.0})
-    monkeypatch.setattr(dnd_tokens, "rewards", lambda p: [slow, horror])
+    monkeypatch.setattr(dnds, "rewards", lambda p: [slow, horror])
     cands = ALL_TRACKS["dnds"].candidates(Ctx())
     assert [c.title for c in cands] == ["Do Skeletal Horror (weekly)"] and "listed anyway" in cands[0].why
 
 
 def test_effigy_lamps_are_spent_on_another_skill_than_the_one_that_filled_them():
     from rune_advisor.dnd import Choice, Reward, rewards
-    from rune_advisor.recommend.tracks import dnd_tokens
+    from rune_advisor.recommend.tracks import dnds
 
     p = PlayerState(name="PlayerOne", members=True)
     for skill in ("Crafting", "Mining", "Woodcutting", "Cooking", "Fishing"):
@@ -5339,7 +5315,7 @@ def test_effigy_lamps_are_spent_on_another_skill_than_the_one_that_filled_them()
     # 8 effigies built and doubled; the session itself is ~2.76m xp/h of the maker skill for 160 s.
     assert lamps.units == 16 and lamps.with_xp == {"Crafting": pytest.approx(160 / 1.8 * 1380 + 8 * 2500)}
 
-    class V(dnd_tokens.Valuer):  # Woodcutting xp is worth 1 h per 100k, Mining 0.5 h, the others nothing
+    class V(dnds.Valuer):  # Woodcutting xp is worth 1 h per 100k, Mining 0.5 h, the others nothing
         def __init__(self): self.p = p
         def saved(self, skill, xp): return xp / 100_000 * {"Woodcutting": 1.0, "Mining": 0.5}.get(skill, 0.0)
 

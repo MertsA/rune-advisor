@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 from .guide import GuideEntry
 
-FIRST_TRACKS = ("free_xp", "darts", "dnd_tokens")  # banked xp, banked kills, expiring tokens: always worth starting with
+FIRST_TRACKS = ("free_xp", "darts")  # banked xp, banked kills: always worth starting with
 
 
 def without_choice(pool):

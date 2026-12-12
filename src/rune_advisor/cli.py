@@ -1209,24 +1209,21 @@ def plugin_data(db: Path = typer.Option(None, help="Path to PluginData.db"), bet
 
 
 @app.command("dnd")
-def dnd_cmd(player: str, today: str = typer.Option(None, "--today", help="Plan from this date (YYYY-MM-DD; default: today)"),
-            plugin: bool = True, beta: bool = BETA_OPT, plugin_only: bool = PLUGIN_ONLY_OPT,
+def dnd_cmd(player: str, plugin: bool = True, beta: bool = BETA_OPT, plugin_only: bool = PLUGIN_ONLY_OPT,
             snapshot: Path = SNAPSHOT_OPT, f2p: bool = F2P_OPT, group: list[str] = GROUP_OPT):
-    """D&D reset tokens: what one more completion of every daily, weekly and monthly Distraction & Diversion is worth
-    to the player (training it replaces toward an unlock, less the D&D's own time) and where the held tokens go in
-    the reset periods left before their removal."""
-    from datetime import date
-    from .dnd import CADENCES, rules
-    from .recommend.tracks.dnd_tokens import periods, plan
+    """What one completion of every daily, weekly and monthly Distraction & Diversion is worth to the player: the
+    training it replaces toward an unlock and the items other plans are short of, less the D&D's own time."""
+    from .dnd import CADENCES, rewards, rules
+    from .recommend.tracks.dnds import Valuer
     ctx = _ctx(player, plugin, beta, plugin_only, snapshot, f2p, group)
-    day = date.fromisoformat(today) if today else date.today()
-    valued, plans, removal = plan(ctx, day)
     data = rules()
+    valuer = Valuer(ctx)
     for c in CADENCES:
-        t = Table(title=f"{c} D&Ds: one reset's worth to {ctx.player.name}")
+        valued = sorted((valuer.value(r) for r in rewards(ctx.player) if r.cadence == c), key=lambda v: -v.net)
+        t = Table(title=f"{c} D&Ds: one completion's worth to {ctx.player.name}")
         for col in ("D&D", "Saves", "Takes", "Net", "What"):
             t.add_column(col, justify="right" if col in ("Saves", "Takes", "Net") else "left")
-        for v in valued[c]:
+        for v in valued:
             tag = f" [not yet: {', '.join(v.reward.blocked)}]" if v.reward.blocked else ""
             tag += f" [{v.reward.players}+ players]" if v.reward.players > 1 else ""
             t.add_row(v.reward.dnd + tag, f"{v.hours * 60:.0f} min", f"{v.reward.minutes:.0f} min", f"{v.net * 60:+.0f} min",
@@ -1235,21 +1232,9 @@ def dnd_cmd(player: str, today: str = typer.Option(None, "--today", help="Plan f
             if n_ in data["dnds"].get(c, []):
                 t.add_row(n_, "-", "-", "-", f"not valued: {why}")
         console.print(t)
-        s = plans[c]
-        n_periods = len(periods(c, day, removal))
-        console.print(f"{s.tokens} x {data['tokens'][c]['item']}; {n_periods} reset period{'s' if n_periods != 1 else ''} before {removal:%-d %b}")
-        by_period: dict[str, list[str]] = {}
-        for slot in s.slots:
-            by_period.setdefault(slot.period, []).append(f"{slot.valued.reward.dnd} ({slot.net * 60:+.0f} min)")
-        for label, ds in by_period.items():
-            console.print(f"  {label}: {', '.join(ds)}")
-        if s.unused:
-            console.print(f"  {s.unused} tokens have no worthwhile slot before the removal")
         console.print()
     for line in data.get("rules", []):
         console.print(f"- {line}")
-    if data.get("removal_note"):
-        console.print(f"- {data['removal_note']}")
 
 
 @app.command("dgboss")
