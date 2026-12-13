@@ -773,27 +773,29 @@ def _bank_fields(t: Table, g: Graph, banks: frozenset[int]) -> _Fields:
 
 
 def bank_trip(kinds: str | list[str], player: PlayerState, deposit: bool = False,
-              assume: Assume = Assume()) -> Trip | None:
+              assume: Assume = Assume(), name: str | None = None) -> Trip | None:
     """The quickest bank round trip from any place of these kinds the player can reach: the two legs searched over
     the route graph (walks at SECONDS_PER_TILE, edges, networks, teleports), + the bank's own seconds. `deposit`: a
-    deposit box will do (gathering). None when no place of the kinds connects to a bank (the caller keeps its own
-    constant)."""
+    deposit box will do (gathering). `name`: only places so named (a boss: kind "boss", the boss portal's
+    destination). None when no place of the kinds connects to a bank (the caller keeps its own constant)."""
     if not USE_MEASURED_TRIPS:
         return None
     t = table()
     if t is None:
         return None
     kinds = [kinds] if isinstance(kinds, str) else list(kinds)
-    return _cached(player, ("trip", tuple(kinds), deposit, assume),
-                   lambda: _bank_trip(t, kinds, player, deposit, assume))
+    return _cached(player, ("trip", tuple(kinds), deposit, assume, name),
+                   lambda: _bank_trip(t, kinds, player, deposit, assume, name))
 
 
-def _bank_trip(t: Table, kinds: list[str], player: PlayerState, deposit: bool, assume: Assume) -> Trip | None:
+def _bank_trip(t: Table, kinds: list[str], player: PlayerState, deposit: bool, assume: Assume,
+               name: str | None = None) -> Trip | None:
     from .mechanics.trips import BANK_SECONDS
 
     g = graph(player, assume)
     reach = reachable(player, assume)
-    places = [p for k in kinds for p in t.by_kind.get(k, ()) if p.index in reach.nodes]
+    places = [p for k in kinds for p in t.by_kind.get(k, ())
+              if p.index in reach.nodes and (name is None or p.name == name)]
     if not places:
         return None
     bank_kinds = ("bank", "deposit box") if deposit else ("bank",)
