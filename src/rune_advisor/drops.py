@@ -45,6 +45,12 @@ _NOT_UNIQUE = re.compile(r"clue scroll|^coins$|^(?:\w+ )?casket|effigy|^starved 
 # 1/512) is the Black mask; without the alias the only "Black mask" source was Sea horror at 1/10,000.
 ITEM_ALIASES = {"Black mask (10)": "Black mask"}
 
+# Drop sections the wiki heads "One of the following drops is guaranteed" while their lines carry a worded rarity:
+# each line is then one of n equal shares a kill, not WORDED_CHANCE's guess (Bork's charms read as 1/16 each, an
+# eighth of what a kill gives). The wiki gives no split, so equal shares are ASSUMED. Bork: his charm section, read
+# 2026-12-12; two beta kills that day dropped one line each (5 crimson, then 2 green).
+GUARANTEED_ONE_OF = {"Bork": ("Crimson charm", "Green charm")}
+
 
 @cache
 def tables() -> dict:
@@ -53,6 +59,10 @@ def tables() -> dict:
     for drops in d["sources"].values():
         for line in drops:
             line[0] = ITEM_ALIASES.get(line[0], line[0])
+    for source, items in GUARANTEED_ONE_OF.items():
+        for line in d["sources"].get(source, []):
+            if line[0] in items and isinstance(line[1], str):
+                line[1] = 1 / len(items)
     return d
 
 

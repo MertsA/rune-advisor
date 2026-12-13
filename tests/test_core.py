@@ -2424,6 +2424,9 @@ def test_drop_aliases_and_unfarmable_monsters():
     from rune_advisor.models import Skill
 
     assert any(item == "Black mask" for item, *_ in tables()["sources"]["Cave horror"])
+    # "one of the following is guaranteed": Bork's charms are halves of a kill, not worded 1/16 guesses
+    assert {(n, c) for n, c, *_ in tables()["sources"]["Bork"] if n.endswith("charm")} == \
+        {("Crimson charm", 0.5), ("Green charm", 0.5)}
     assert {"Nail beast", "Nightmare"} <= unfarmable()  # Temple Trekking event, Daemonheim
     p = PlayerState(name="X", members=True, skills={s: Skill(s, 99, xp_for_level(99)) for s in
                                                     ("Slayer", "Attack", "Strength", "Defence", "Hitpoints")})
