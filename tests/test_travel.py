@@ -321,3 +321,20 @@ def test_a_rope_rack_makes_the_eagle_free():
     (item, n, note), = _used(rope, p)
     assert item == "Rope" and "free if the rack built (not known)" in note
     assert _used([["Coins", 5, "fare"]], p) == (("Coins", 5, "fare"),)
+
+
+def test_reaper_portal_needs_the_exported_assignment():
+    """A Reaper portal route counts only for the boss of the exported Soul Reaper assignment with kills left;
+    an export without BSLAY_TARGET opens none (nothing assumed)."""
+    from rune_advisor.player import reaper_task_from_vars
+
+    cond = {"reaper": ["The Gate of Elidinis"]}
+    p = _player()
+    assert travel.check(cond, p) is False  # older export: no assignment known, none assumed
+    p.vars = {"BSLAY_TARGET": 53, "BSLAY_KILLS_LEFT": 4}
+    assert reaper_task_from_vars(p.vars) == ("The Gate of Elidinis", 4)  # data/reaper_targets.json
+    assert travel.check(cond, p) is True
+    assert travel.check({"reaper": ["Vorago"]}, p) is False
+    p.vars = {"BSLAY_TARGET": 53, "BSLAY_KILLS_LEFT": 0}  # the task's kills done: the portal has nowhere to go
+    assert travel.check(cond, p) is False
+    assert "Soul Reaper assignment to Vorago" in travel.describe([{"reaper": ["Vorago"]}])

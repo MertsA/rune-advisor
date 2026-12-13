@@ -350,6 +350,24 @@ def slayer_task_from_vars(variables: dict) -> tuple[str, int, str | None] | None
     return creatures, left, (values.get("SLAYER_MASTER") or {}).get(str(variables.get("SLAYER_MASTER")))
 
 
+@cache
+def _reaper_targets() -> dict[str, str]:
+    try:
+        return json.loads(datapkg.path("reaper_targets.json").read_text())["BSLAY_TARGET"]
+    except (OSError, KeyError, ValueError):
+        return {}
+
+
+def reaper_task_from_vars(variables: dict) -> tuple[str, int] | None:
+    """(boss, kills left) of the current Soul Reaper assignment: BSLAY_TARGET names the boss (data/reaper_targets.json,
+    the game's own numbering; 0 = none), BSLAY_KILLS_LEFT the kills left. None when there is none or the export lacks
+    either variable."""
+    target, left = variables.get("BSLAY_TARGET"), variables.get("BSLAY_KILLS_LEFT")
+    if not isinstance(target, int) or target <= 0 or not isinstance(left, int) or left <= 0:
+        return None
+    return _reaper_targets().get(str(target)) or f"reaper target {target}", left
+
+
 def campfire_tier_from_var(variables: dict) -> str | None:
     from .drops import CAMPFIRE_TIERS
     value = variables.get(CAMPFIRE_STATE_VAR)
@@ -631,6 +649,8 @@ def apply_plugin_snapshot(p: PlayerState, snap: dict[str, Any], prefer_snapshot_
         p.slayer_task = task
         creatures, left, master = task
         p.notes.append(f"Slayer task: {left:,} {creatures} left" + (f" (from {master})" if master else ""))
+    if (reaper := reaper_task_from_vars(p.vars)) is not None:
+        p.notes.append(f"Soul Reaper task: {reaper[1]:,} {reaper[0]} left")
     from . import boss_bests
 
     if (text := boss_bests.note(p)) is not None:

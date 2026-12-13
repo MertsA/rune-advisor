@@ -240,7 +240,18 @@ def check(cond: dict, player: PlayerState, assume: Assume = Assume()) -> bool | 
         return bool(a and a.completed)
     if "lodestone" in cond:
         return True  # ASSUMED unlocked (the export doesn't carry lodestones); said in Reach.assumed
+    if "reaper" in cond:  # a Soul Reaper assignment to one of these bosses with kills left (player.reaper_task)
+        task = reaper_task(player)
+        return task is not None and task[0] in cond["reaper"]
     return None
+
+
+def reaper_task(player: PlayerState) -> tuple[str, int] | None:
+    """(boss, kills left) of the player's Soul Reaper assignment, from BSLAY_TARGET (data/reaper_targets.json) and
+    BSLAY_KILLS_LEFT; None when there is none or the export doesn't carry it (an older plugin: then no Reaper portal
+    route counts, rather than one assumed)."""
+    from .player import reaper_task_from_vars
+    return reaper_task_from_vars(getattr(player, "vars", None) or {})
 
 
 def _used(consumes, player: PlayerState, assume: Assume = Assume()) -> tuple:
@@ -286,6 +297,8 @@ def describe(requirement: list[dict]) -> str:
             return f"{c['key']} (held or on the key ring)"
         if "achievement_test" in c:
             return c.get("text") or f"{c['achievement_test']}: {c['test']}"
+        if "reaper" in c:
+            return "a Soul Reaper assignment to " + " or ".join(c["reaper"])
         for k in ("quest", "item", "achievement", "lodestone"):
             if k in c:
                 return str(c[k])
@@ -347,6 +360,8 @@ def _relevant() -> tuple[frozenset, frozenset, frozenset, frozenset, frozenset, 
                 cheevos.add(c["achievement"])
             if "achievement_test" in c:
                 tests.add((c["achievement_test"], c["test"]))
+            if "reaper" in c:
+                variables.update(("BSLAY_TARGET", "BSLAY_KILLS_LEFT"))
 
     for e in t.edges:
         walk(e.requirement)

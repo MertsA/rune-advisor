@@ -65,6 +65,7 @@ M.FIELDS = {
     { "SLAYER_COUNT", 32, "var" },                  -- kills left
     { "SLAYER_MASTER", 6, "bit" },                  -- the master who gave it
     { "BSLAY_KILLS_LEFT", 5, "bit" },               -- boss kills left on a Soul Reaper assignment
+    { "BSLAY_TARGET", 6, "bit" },                   -- the boss of that assignment (the Reaper portal goes there)
     { "PVM_HUB_CURRENCY", 18, "bit" },              -- Marks of War (War's Retreat)
     { "PVM_HUB_MARK_CAP_AMOUNT", 13, "bit" },       -- Marks of War earned toward the daily cap
     { "RAID1_GOEBIE_REP", 14, "bit" },              -- Mazcab (goebie) reputation
