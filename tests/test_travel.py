@@ -27,7 +27,7 @@ def _player(level: int = 99, quests=(), items=()) -> PlayerState:
 
 def test_the_table_loads():
     t = travel.table()
-    assert t.source.startswith("[REVIEW]")
+    assert t.source and "[REVIEW]" not in t.source
     kinds = t.by_kind
     assert len(kinds["bank"]) > 300 and kinds["anvil"] and kinds["furnace"]
     n_nodes = t.base_edge + 2 * len(t.edges)
