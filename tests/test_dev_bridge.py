@@ -84,3 +84,19 @@ def test_server_relays_commands_results_and_events():
         assert not lost["ok"] and "isn't polling" in lost["error"]
     finally:
         httpd.shutdown()
+
+
+@needs_bridge
+def test_mark_arguments(tmp_path):
+    spec = importlib.util.spec_from_file_location("dev_bridge", SERVER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert {"loc", "target"} <= set(mod.EVENT_KINDS)
+    one = mod._mark_args(type("A", (), {"file": None, "at": "4128,5558,0", "size": "1,2", "loc": 708, "verb": "Open",
+                                         "note": None, "id": None, "add": False})())
+    assert one == {"replace": True, "targets": [{"id": "708@4128,5558,0", "loc": 708, "x": 4128, "z": 5558,
+                                                 "level": 0, "w": 1, "l": 2, "verb": "Open"}]}
+    f = tmp_path / "t.json"
+    f.write_text(json.dumps({"targets": [{"id": "a", "x": 1, "z": 2, "level": 0}]}))
+    many = mod._mark_args(type("A", (), {"file": f, "add": True})())
+    assert many == {"replace": False, "targets": [{"id": "a", "x": 1, "z": 2, "level": 0}]}

@@ -251,6 +251,14 @@ end }
 mock.MAX_VALUE_BYTES = 100000
 World = { IsMembers = function() return mock.membersWorld end }
 mock.membersWorld = true
+-- Ground height in fine units (512 per tile), flat at mock.ground unless a test sets it; the second value says the
+-- map square is loaded.
+mock.ground = 0
+World.GetGroundHeight = function(level, x, z) return mock.ground, true end
+-- Shapes: every DrawLine call is kept in mock.lines (its settings table) for a test to look at.
+Vector3 = { new = function(x, y, z) return { x = x or 0, y = y or x or 0, z = z or x or 0 } end }
+mock.lines = {}
+ShapeList = { DrawLine = function(settings) mock.lines[#mock.lines + 1] = settings end }
 
 PersistentDB = {}
 function PersistentDB:SetString(key, value)
