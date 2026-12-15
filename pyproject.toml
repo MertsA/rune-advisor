@@ -3,8 +3,12 @@ name = "rune-advisor"
 version = "0.1.0"
 description = "RuneScape 3 planning helper: player data ingest and goal recommendations"
 readme = "README.md"
-license = "GPL-3.0-or-later"
-license-files = ["LICENSE", "NOTICE.md", "src/rune_advisor/mechanics/LICENSE.rs-rotations"]
+# The code is GPL (mechanics/damage.py carries MIT code); the bundled data (src/rune_advisor/data, its own repository) is CC BY-NC-SA 3.0 or Jagex's: NOTICE.md.
+license = "GPL-3.0-or-later AND MIT AND CC-BY-NC-SA-3.0 AND LicenseRef-Jagex-Fan-Content-Policy"
+license-files = [
+    "LICENSE", "NOTICE.md", "src/rune_advisor/mechanics/LICENSE.rs-rotations",
+    "src/rune_advisor/data/LICENSE", "src/rune_advisor/data/NOTICE.md",
+]
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.27",
