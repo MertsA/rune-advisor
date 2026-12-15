@@ -15,6 +15,10 @@ currency itself is earned (`earning`) at a rate from its wiki page:
     (`_dungeoneering_tokens`). Slayer points and pilfer points: the rates the toolbelt track uses.
   * Chimes: selling Arc commodities at the Waiko market (`arc_recipes`, data/arc_commodities.json, base prices);
     the 20,000-a-day trade cap isn't modelled.
+  * Produce points: Livid Farm's round of tasks at the player's Magic level (mechanics/livid_farm.py), with its
+    Magic, Farming, Construction, Crafting and Agility xp on the side. What earning them also takes (astral and
+    nature runes, the entry levels, Lunar Diplomacy) is in `earning_inputs`, which the gatherer costs; and the shop's
+    wishes open only once every Livid Farm spell is bought (flagged while they aren't).
 
 Currencies that only buy cosmetics or come from Treasure Hunter or events are left out (`SKIPPED`), and so are
 rusty coins: the Smuggler's goods, like everything else made or found on a Daemonheim floor, are lost when the floor
@@ -160,7 +164,44 @@ def earning(ctx: Context, currency: str) -> tuple[float, str, dict[str, float], 
     if currency == "slayer points":
         per_hour = slayer_points_per_hour(p)
         return 1 / per_hour, slayer_points_how(p), {"Slayer": ctx.cost.rate("Slayer", p.level("Slayer")) / per_hour}, 0.0
+    if currency == "produce points":
+        return _produce_points(ctx)
     return None
+
+
+def earning_inputs(ctx: Context, currency: str) -> dict | None:
+    """What earning one unit of a currency also takes, beside its hours: {"materials": {item: per unit} used up,
+    "levels": {skill: level} to have, "quests": [titles] to have done, "flag": a prerequisite not costed here or
+    None}. None when earning it takes nothing else (or isn't modelled)."""
+    if currency.lower() != "produce points":
+        return None
+    from .mechanics import livid_farm
+
+    p = ctx.player
+    h = livid_farm.per_hour(p.level("Magic"))
+    bought = livid_farm.spells_bought(p)
+    flag = None
+    if bought is None or bought < len(livid_farm.SPELLS):
+        flag = ("Livid Farm wishes open only once every spell is bought ("
+                + ("the export doesn't say how many are" if bought is None else f"{bought} of {len(livid_farm.SPELLS)}")
+                + "; the unlocks track lists the next)")
+    return {"materials": {rune: n / h.points for rune, n in h.runes.items()}, "levels": dict(livid_farm.ENTRY_LEVELS),
+            "quests": [livid_farm.QUEST], "flag": flag}
+
+
+def _produce_points(ctx: Context) -> tuple[float, str, dict[str, float], float]:
+    """Produce points from Livid Farm rounds at the player's Magic level (at least its entry level, which
+    `earning_inputs` makes the gatherer cost)."""
+    from .mechanics import livid_farm
+
+    magic = max(ctx.player.level("Magic"), livid_farm.ENTRY_LEVELS["Magic"])
+    h = livid_farm.per_hour(magic)
+    runes = ", ".join(f"{n:,.0f} {r.lower()}s" for r, n in h.runes.items())
+    how = (f"Livid Farm on Lunar Isle (~{h.points:,.0f} points an hour at {magic} Magic, every task every round "
+           f"ASSUMED; uses {runes} an hour, earth and water from a mud staff"
+           + (f"; half points below Magic {max(t.magic_level for t in livid_farm.TASKS if magic < t.magic_level)}"
+              if h.half_point_tasks else "") + ")")
+    return 1 / h.points, how, {s: xp / h.points for s, xp in h.xp.items()}, 0.0
 
 
 def _dungeoneering_tokens(ctx: Context) -> tuple[float, str, dict[str, float], float]:

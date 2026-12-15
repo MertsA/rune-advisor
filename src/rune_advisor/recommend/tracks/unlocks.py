@@ -19,7 +19,7 @@ import math
 from ... import currencies, recipe_unlocks, unlocks
 from .. import gathering
 from ..base import Candidate, Context
-from ..plans import Plan, achievement_plan, goal_levels, quest_bundle, quests_plan, skill_plan
+from ..plans import Plan, achievement_plan, goal_levels, quest_bundle, quests_plan, skill_plan, xp_hours_saved
 
 SHOP_TRIP_HOURS = 2 / 60
 
@@ -68,9 +68,10 @@ def purchase_plan(ctx: Context, u: unlocks.Unlock) -> Plan:
         hours = max(0.0, short) / gathering.COINS_PER_HOUR
         return Plan(hours=SHOP_TRIP_HOURS + hours, steps=[*transfers, f"buy it for {price:,} coins"],
                     needs=[f"{price:,} coins" + (f" (~{hours:.1f}h of money making)" if hours > 0.05 else "")])
-    balance = p.currencies.get(currency)
+    balance = None if u.threshold else p.currencies.get(currency)
     short = price - (balance or 0)
-    plan = Plan(hours=SHOP_TRIP_HOURS, steps=[f"buy it for {price:,} {currency}"])
+    plan = Plan(hours=SHOP_TRIP_HOURS, steps=[f"buy it for {price:,} {currency}" if not u.threshold
+                                              else f"buy it once {price:,} more {currency} are earned"])
     if short <= 0:
         plan.needs.append(f"spend {price:,} {currency} (you have {balance:,})")
         return plan
@@ -79,8 +80,23 @@ def purchase_plan(ctx: Context, u: unlocks.Unlock) -> Plan:
         plan.add(Plan(hours=1.0, guessed_hours=1.0, uncertain=True, needs=[f"{short:,} {currency}"],
                       unknowns=[f"no rate for {currency} (guessed 1h)"]))
         return plan
+    unknown = (f"your {currency} aren't exported: the step from the last threshold is costed (assumes you hold "
+               f"just that much)" if u.threshold else f"your {currency} aren't exported: costed from 0")
+    # The xp earned on the way (Livid Farm's Magic, Farming...; Reaper tasks' Slayer) saves training like a quest's.
+    xp = {s: short * v for s, v in earn[2].items()}
     plan.add(Plan(hours=short * earn[0], needs=[f"{short:,} more {currency} ({earn[1]}, ~{short * earn[0]:.1f}h)"],
-                  unknowns=[] if balance is not None else [f"your {currency} aren't exported: costed from 0"]))
+                  unknowns=[] if balance is not None else [unknown], xp=xp,
+                  reward_hours=sum(xp_hours_saved(ctx, s, v) for s, v in xp.items())))
+    if xp:
+        plan.steps.append("earning them gives ~" + ", ".join(f"{v:,.0f} {s}" for s, v in
+                                                            sorted(xp.items(), key=lambda kv: -kv[1])) + " xp")
+    # What earning them uses up (Livid Farm's astral and nature runes), from the gatherer like a made item's inputs.
+    inputs = currencies.earning_inputs(ctx, currency) or {}
+    if used := {item: math.ceil(short * per) for item, per in inputs.get("materials", {}).items()}:
+        g = ctx.gatherer.plan(used)
+        plan.add(Plan(hours=g.hours, steps=list(g.steps), calendar_hours=g.calendar_hours,
+                      needs=[f"{n:,} {item}" for item, n in used.items()] if g.hours > 0.05 else [],
+                      uncertain=bool(g.short), unknowns=[f"no source for {i}" for i in g.short]))
     return plan
 
 

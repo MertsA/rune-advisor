@@ -51,6 +51,10 @@ class Unlock:
     potion: str | None = None  # a combat potion it lets the player make (data/boosts.json): a what-if drinks it
     style: str | None = None  # only for players whose strongest combat style this is ("melee")
     notes: tuple[str, ...] = ()
+    var: tuple[str, int] | None = None  # (variable, value): had once the export's variable reaches the value
+    # `buy` is the step up from the previous unlock's threshold on a balance that isn't spent (Livid Farm's spells:
+    # points are kept until the last one), not a price paid out of what the player holds.
+    threshold: bool = False
 
 
 UNLOCKS: tuple[Unlock, ...] = (
@@ -180,6 +184,28 @@ UNLOCKS: tuple[Unlock, ...] = (
            "Fairy rings: a network of teleports across the world",
            quests=("A Fairy Tale II - Cure a Queen",), weight=2.0),
 )
+
+
+def _livid_spells() -> tuple[Unlock, ...]:
+    """Livid Farm's spells (mechanics/livid_farm.py), bought in order at thresholds of produce points. Each is had
+    once the export's count of spells bought reaches it; earning the points needs the farm's entry levels and casting
+    the spell its own Magic level, so both are the unlock's levels."""
+    from .mechanics import livid_farm as lf
+
+    out, before, prev = [], 0, None
+    for i, sp in enumerate(lf.SPELLS):
+        key = "livid_" + re.sub(r"[^a-z]+", "_", sp.name.lower()).strip("_")
+        out.append(Unlock(key, f"Buy {sp.name} at Livid Farm",
+                          f"{sp.name} (Lunar spellbook, Magic {sp.cast_level}): {sp.effect}",
+                          quests=(lf.QUEST,), levels={**lf.ENTRY_LEVELS, "Magic": max(lf.ENTRY_LEVELS["Magic"], sp.cast_level)},
+                          buy=(sp.threshold - before, "Produce points"), threshold=True, after=prev,
+                          var=(lf.SPELLS_VAR, i + 1),
+                          notes=(f"spells are bought in order; this one at {sp.threshold:,} produce points held",)))
+        before, prev = sp.threshold, key
+    return tuple(out)
+
+
+UNLOCKS = UNLOCKS + _livid_spells()
 BY_KEY = {u.key: u for u in UNLOCKS}
 
 
@@ -209,6 +235,9 @@ def has(player: PlayerState, u: Unlock) -> bool | None:
         if state is None:
             return None
         return bool(state.get(u.recipe)) and all(player.level(s) >= lvl for s, lvl in u.levels.items())
+    if u.var:  # a counter the export carries (Livid Farm's spells bought)
+        value = player.vars.get(u.var[0])
+        return None if not isinstance(value, (int, float)) else value >= u.var[1]
     if u.buy or u.make:  # bought and made things are only had when seen (the bank, the tool belt, a var)
         return False
     if u.achievement:
@@ -295,6 +324,8 @@ def grant(player: PlayerState, u: Unlock) -> PlayerState:
         recipe_unlocks.grant(p, [u.recipe])
     if u.potion:
         _drink(p, u.potion)
+    if u.var:
+        p.vars = {**p.vars, u.var[0]: max(int(p.vars.get(u.var[0]) or 0), u.var[1])}
     if u.belt_vars:
         p.vars = {**p.vars, u.belt_vars[0]: 1}
     elif u.items:

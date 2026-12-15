@@ -739,7 +739,25 @@ class Gatherer:
         if (earned := currencies.earning(self.ctx, item)) is not None:  # reward-shop currencies
             hours, how, xp, calendar = earned
             flag = "assumed earning rate" if "assum" in how.lower() else None
-            options.append(Source("earn", how, hours, xp_per_unit=xp, calendar_per_unit=calendar, flag=flag))
+            inputs = currencies.earning_inputs(self.ctx, item) or {}
+            if not any((q := p.quests.get(t)) is None or not q.done for t in inputs.get("quests", ())):
+                # What earning it uses up (Livid Farm's runes), costed like a recipe's materials, and the levels it
+                # needs (the farm's entry levels: costed once per plan, like a recipe's).
+                xp, unsourced = dict(xp), set()
+                for name, per in inputs.get("materials", {}).items():
+                    sub = self.source(name)
+                    if sub is None:
+                        unsourced.add(name)
+                        continue
+                    hours += per * sub.cost_per_unit
+                    for s, v in sub.xp_per_unit.items():
+                        xp[s] = xp.get(s, 0) + per * v
+                    unsourced |= sub.unsourced
+                unlock = {s: lvl for s, lvl in inputs.get("levels", {}).items() if p.level(s) < lvl}
+                if inputs.get("flag"):
+                    flag = "; ".join(f for f in (flag, inputs["flag"]) if f)
+                options.append(Source("earn", how, hours, xp_per_unit=xp, calendar_per_unit=calendar, flag=flag,
+                                      unsourced=frozenset(unsourced), unlock=unlock))
         for r in by_output().get(item, []) + self._sift_recipes(item):
             if not _usable(r, p, levels=False) or r.get("daily"):
                 continue  # daily-capped conversions (Desert amulets) aren't an hourly source
