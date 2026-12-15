@@ -91,3 +91,16 @@ def test_training_rows_for_magic_and_farming_use_up_runes():
     assert farming["side_xp"]["Magic"] == pytest.approx(5155.5 * 12)
     assert farming["consumes"] == {"Astral rune": 88 * 12, "Nature rune": 40 * 12}
     assert "Lunar Diplomacy" in farming["requirements"]
+
+
+def test_a_gathered_produce_points_source_uses_held_runes_first():
+    def plan(held: int):
+        p = _player(94, spells=11)
+        p.inventories = {"BANK": {"Astral rune": held, "Nature rune": held}}
+        ctx = Context(player=p, cost=CostModel.default(use_wiki=False))
+        return ctx.gatherer.plan({"Produce points": 1580})
+
+    covered, bare = plan(10_000), plan(0)
+    assert covered.hours == pytest.approx(1 / 12)  # one cycle, its 88 astral and 40 nature runes held
+    assert any("88 Astral rune" in s and "held" in s for s in covered.steps)
+    assert bare.hours > covered.hours  # the runes gathered as well

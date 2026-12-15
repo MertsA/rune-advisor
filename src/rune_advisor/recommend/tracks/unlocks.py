@@ -92,11 +92,15 @@ def purchase_plan(ctx: Context, u: unlocks.Unlock) -> Plan:
                                                             sorted(xp.items(), key=lambda kv: -kv[1])) + " xp")
     # What earning them uses up (Livid Farm's astral and nature runes), from the gatherer like a made item's inputs.
     inputs = currencies.earning_inputs(ctx, currency) or {}
-    if used := {item: math.ceil(short * per) for item, per in inputs.get("materials", {}).items()}:
-        g = ctx.gatherer.plan(used)
-        plan.add(Plan(hours=g.hours, steps=list(g.steps), calendar_hours=g.calendar_hours,
-                      needs=[f"{n:,} {item}" for item, n in used.items()] if g.hours > 0.05 else [],
-                      uncertain=bool(g.short), unknowns=[f"no source for {i}" for i in g.short]))
+    used = {item: math.ceil(short * per) for item, per in inputs.get("materials", {}).items()}
+    if used:
+        held = {item: p.holdings.get(item, 0) for item in used}
+        plan.steps.append("uses " + ", ".join(f"{n:,} {item} (have {held[item]:,})" for item, n in used.items()))
+        if missing := {item: n - held[item] for item, n in used.items() if n > held[item]}:
+            g = ctx.gatherer.plan(missing)  # the gatherer takes what is still to get, not the whole need
+            plan.add(Plan(hours=g.hours, steps=list(g.steps), calendar_hours=g.calendar_hours,
+                          needs=[f"{n:,} more {item}" for item, n in missing.items()],
+                          uncertain=bool(g.short), unknowns=[f"no source for {i}" for i in g.short]))
     return plan
 
 

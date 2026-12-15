@@ -234,6 +234,11 @@ class Source:
     kingdom: tuple[str, str] | None = None  # Managing Miscellania's (category, setting) bringing it in
     # Recipes the chain needs that the player has yet to learn (recipe_unlocks.py): paid for once per plan.
     recipes: frozenset[str] = frozenset()
+    # What an "earn" source uses up per unit (Livid Farm's runes): already in hours_per_unit and xp_per_unit for
+    # picking a source; a plan instead takes them from stock and gathers the rest (`own` = the source's own hours
+    # and xp per unit, without them).
+    inputs: dict[str, float] = field(default_factory=dict)
+    own: tuple[float, dict[str, float]] | None = None
 
     @property
     def complete(self) -> bool:
@@ -743,6 +748,7 @@ class Gatherer:
             if not any((q := p.quests.get(t)) is None or not q.done for t in inputs.get("quests", ())):
                 # What earning it uses up (Livid Farm's runes), costed like a recipe's materials, and the levels it
                 # needs (the farm's entry levels: costed once per plan, like a recipe's).
+                own = (hours, dict(xp))
                 xp, unsourced = dict(xp), set()
                 for name, per in inputs.get("materials", {}).items():
                     sub = self.source(name)
@@ -757,7 +763,8 @@ class Gatherer:
                 if inputs.get("flag"):
                     flag = "; ".join(f for f in (flag, inputs["flag"]) if f)
                 options.append(Source("earn", how, hours, xp_per_unit=xp, calendar_per_unit=calendar, flag=flag,
-                                      unsourced=frozenset(unsourced), unlock=unlock))
+                                      unsourced=frozenset(unsourced), unlock=unlock,
+                                      inputs=dict(inputs.get("materials", {})), own=own))
         for r in by_output().get(item, []) + self._sift_recipes(item):
             if not _usable(r, p, levels=False) or r.get("daily"):
                 continue  # daily-capped conversions (Desert amulets) aren't an hourly source
@@ -1377,13 +1384,25 @@ class Gatherer:
                     for s2, v in sub.xp.items():
                         g.xp[s2] = g.xp.get(s2, 0) + v
                 continue
-            hours = n * src.hours_per_unit
+            hours = n * (src.own[0] if src.own else src.hours_per_unit)
             for s, lvl in src.unlock.items():  # a resource a few levels up (boosted_gather)
                 g.add_unlock(s, Unlock(lvl, item, hours, True))
             g.hours += hours
             g.coins += n * src.coins_per_unit
             g.calendar_hours += n * src.calendar_per_unit
-            g.add_xp(src.xp_per_unit, n)
+            g.add_xp(src.own[1] if src.own else src.xp_per_unit, n)
+            if src.inputs:  # what earning it uses up: from stock first, the rest gathered
+                need = {}
+                for name, per in src.inputs.items():
+                    want = math.ceil(per * n)
+                    take = min(want, max(0, stock.get(name, 0)))
+                    stock[name] = stock.get(name, 0) - take
+                    if want > take:
+                        need[name] = want - take
+                g.steps.append(f"  (uses {', '.join(f'{math.ceil(per * n):,} {name}' for name, per in src.inputs.items())}"
+                               + (f"; gathering {', '.join(f'{v:,} {k}' for k, v in need.items())})" if need else ", held)"))
+                if need:
+                    self._merge(g, self._plan(need, stock, extra))
             for faction, per in src.rep.items():
                 g.reputation[faction] = g.reputation.get(faction, 0) + per * n
             if src.flag:
