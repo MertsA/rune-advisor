@@ -8,6 +8,7 @@ dist/
 # local copies of the game's plugin DB
 *.db
 rune_advisor.toml
+rune_advisor.toml.*
 # Claude's memory and transcripts for this project's sandbox (kept here by agentbox)
 .claude/sandbox/
 # kept planner state (archives, seen items, tiles, API cache): config.STATE_DIR
